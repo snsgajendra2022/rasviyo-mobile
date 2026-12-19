@@ -1,0 +1,18 @@
+export const BRAND = {
+  appName: 'Rasviyo',
+  appNameHi: 'रस्वियो',
+  tagline: 'One App. Endless Flavours.',
+  taglineHi: 'एक ऐप। अनगिनत स्वाद।',
+  welcomeHeadline: 'Good food. Great moments.',
+  welcomeHeadlineHi: 'बेहतरीन खाना। यादगार पल।',
+  welcomeSubtext: 'Discover your favourite restaurants and endless flavours, all in one app.',
+  welcomeSubtextHi: 'एक ही ऐप में अपने पसंदीदा रेस्तरां और अनगिनत स्वाद खोजें।',
+  integrationEngineName: 'Rasviyo Connect',
+  defaultCurrency: 'INR' as const,
+  currencySymbol: '₹',
+  supportEmail: process.env.EXPO_PUBLIC_SUPPORT_EMAIL || 'support@rasviyo.in',
+  supportPhone: '+91-1800-120-7278',
+  defaultCountryCode: '+91',
+  defaultCountryName: 'India',
+  trademarkNotice: 'Rasviyo is an approved working brand name, pending formal trademark and domain clearance.',
+} as const;

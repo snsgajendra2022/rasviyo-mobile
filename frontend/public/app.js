@@ -32,6 +32,18 @@ function showAppShell() {
   document.querySelectorAll('.app-shell').forEach((el) => el.classList.remove('hidden'));
 }
 
+function showAuthGate() {
+  document.querySelectorAll('.app-shell').forEach((el) => el.classList.add('hidden'));
+  const gate = document.getElementById('authGate');
+  gate.classList.remove('hidden');
+  const pwStep = document.getElementById('passwordFormStep');
+  const mfaStep = document.getElementById('mfaFormStep');
+  if (pwStep && mfaStep) {
+    pwStep.style.display = 'block';
+    mfaStep.style.display = 'none';
+  }
+}
+
 async function api(path, opts = {}) {
   const headers = { 'Content-Type': 'application/json' };
   if (opts.user) {
@@ -97,148 +109,94 @@ async function refreshHeaderState() {
   }
 }
 
-/* ==================== PROPER LOGIN / REGISTER / OTP MODAL ==================== */
-function openLoginModal() {
+/* ==================== INLINE AUTH CARD (NO POPUP MODAL) ==================== */
+let pendingMfaChallengeId = null;
+let pendingOtpChallengeId = null;
+
+function handleAuthButtonClick() {
   if (state.token) {
     state.token = null;
+    state.user = null;
     localStorage.removeItem('kk_token');
     api('/auth/logout', { method: 'POST' }).catch(() => {});
-    showToast('Signed out');
-    refreshHeaderState();
+    showToast('Signed out of Rasviyo');
+    showAuthGate();
     return;
   }
+  showAuthGate();
+}
 
-  openModal(`
-    <div class="row" style="margin-bottom:12px">
-      <h2 style="margin:0">Account Sign In</h2>
-      <button class="btn secondary sm" id="closeM">Close</button>
-    </div>
+function openLoginModal() {
+  showAuthGate();
+  const ident = document.getElementById('loginIdent');
+  if (ident) ident.focus();
+}
 
-    <div class="chips" style="margin-bottom:16px">
-      <button class="chip active auth-tab" data-tab="login">Password Login</button>
-      <button class="chip auth-tab" data-tab="register">Create Account</button>
-      <button class="chip auth-tab" data-tab="otp">Mobile OTP</button>
-    </div>
-
-    <div id="tabLogin">
-      <div class="field">
-        <label>Email or Mobile Number</label>
-        <input id="loginIdent" value="aarav@khanakhajana.in" placeholder="email or 10-digit phone" />
-      </div>
-      <div class="field">
-        <label>Password</label>
-        <input id="loginPass" type="password" value="Customer@123" placeholder="Enter password" />
-      </div>
-      <button class="btn" id="doLoginBtn" style="width:100%">Sign In</button>
-      <div style="margin-top:14px;padding:12px;background:var(--canvas);border-radius:10px;border:1px solid var(--line)">
-        <div style="font-size:11px;font-weight:800;color:var(--ink-secondary);margin-bottom:8px">QUICK DEMO ACCOUNTS (MYSQL SEEDED)</div>
-        <div class="chips">
-          <button class="chip sm quick-fill" data-e="aarav@khanakhajana.in" data-p="Customer@123">Customer</button>
-          <button class="chip sm quick-fill" data-e="partner@khanakhajana.in" data-p="Partner@123">Partner</button>
-          <button class="chip sm quick-fill" data-e="rider@khanakhajana.in" data-p="Rider@123">Rider</button>
-          <button class="chip sm quick-fill" data-e="admin@khanakhajana.in" data-p="Admin@123">Ops Admin</button>
-          <button class="chip sm quick-fill" data-e="superadmin@khanakhajana.in" data-p="" title="Type the super admin password, then the authenticator code">Super Admin (MFA)</button>
-        </div>
-        <p class="muted" style="margin:10px 0 0;font-size:12px">Super Admin needs its password plus a 6-digit code from an authenticator app (Google Authenticator, Authy, 1Password). Set it up from <code>Login_id.md</code>.</p>
-      </div>
-    </div>
-
-    <div id="tabRegister" style="display:none">
-      <div class="field"><label>Full Name</label><input id="regName" placeholder="e.g. Rohan Verma" /></div>
-      <div class="field"><label>Email</label><input id="regEmail" type="email" placeholder="rohan@example.in" /></div>
-      <div class="field"><label>Mobile Number (+91)</label><input id="regPhone" placeholder="9876500001" /></div>
-      <div class="field"><label>Password (min 6 chars)</label><input id="regPass" type="password" placeholder="Create strong password" /></div>
-      <div class="field">
-        <label>Account Role</label>
-        <select id="regRole">
-          <option value="CUSTOMER">Customer</option>
-          <option value="PARTNER_OWNER">Restaurant Partner</option>
-          <option value="RIDER">Delivery Partner</option>
-        </select>
-      </div>
-      <button class="btn" id="doRegisterBtn" style="width:100%">Create Account &amp; Sign In</button>
-    </div>
-
-    <div id="tabOtp" style="display:none">
-      <div id="otpStep1">
-        <div class="field"><label>Email Address or Mobile Number (+91)</label><input id="loginPhone" value="snssystem.gajendra@gmail.com" placeholder="you@gmail.com or 10-digit mobile" /></div>
-        <button class="btn" id="sendOtpBtn" style="width:100%">Send 6-digit OTP</button>
-      </div>
-      <div id="otpStep2" style="display:none">
-        <p id="otpHint" class="badge success" style="margin-bottom:12px"></p>
-        <div class="field"><label>Enter 6-digit OTP</label><input id="loginCode" value="" placeholder="Enter 6-digit code" maxlength="6" /></div>
-        <button class="btn" id="verifyOtpBtn" style="width:100%">Verify &amp; Sign In</button>
-      </div>
-    </div>
-  `);
-
-  document.getElementById('closeM').onclick = closeModal;
-
-  document.querySelectorAll('.auth-tab').forEach((btn) => {
-    btn.onclick = () => {
-      document.querySelectorAll('.auth-tab').forEach((b) => b.classList.remove('active'));
-      btn.classList.add('active');
-      const tab = btn.dataset.tab;
-      document.getElementById('tabLogin').style.display = tab === 'login' ? 'block' : 'none';
-      document.getElementById('tabRegister').style.display = tab === 'register' ? 'block' : 'none';
-      document.getElementById('tabOtp').style.display = tab === 'otp' ? 'block' : 'none';
-    };
-  });
-
-  document.querySelectorAll('.quick-fill').forEach((btn) => {
-    btn.onclick = () => {
-      document.getElementById('loginIdent').value = btn.dataset.e;
-      document.getElementById('loginPass').value = btn.dataset.p;
-    };
-  });
-
+function initInlineAuth() {
   const finishAuth = (res) => {
     state.token = res.accessToken;
     state.user = res.user;
     localStorage.setItem('kk_token', res.accessToken);
     showAppShell();
-    closeModal();
-    showToast(`Welcome, ${res.user.name}!`);
+    showToast(`Welcome to Rasviyo, ${res.user.name}!`);
     refreshHeaderState();
     render();
   };
 
-  const showMfaStep = (challengeId, message) => {
-    document.getElementById('tabLogin').innerHTML = `
-      <p class="badge success" style="margin-bottom:12px">${message || 'Enter the 6-digit code from your authenticator app.'}</p>
-      <div class="field">
-        <label>Authenticator code</label>
-        <input id="mfaCode" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="6-digit code" />
-      </div>
-      <button class="btn" id="doMfaBtn" style="width:100%">Verify &amp; Sign In</button>
-      <button class="btn secondary" id="mfaBackBtn" style="width:100%;margin-top:8px">Back</button>
-    `;
-    document.getElementById('mfaCode').focus();
-    document.getElementById('doMfaBtn').onclick = async () => {
-      try {
-        const res = await api('/auth/mfa/verify', {
-          method: 'POST',
-          body: { challengeId, code: document.getElementById('mfaCode').value.trim() },
-        });
-        finishAuth(res);
-      } catch (e) {
-        showToast(e.message);
-      }
-    };
-    document.getElementById('mfaBackBtn').onclick = () => openLoginModal();
-  };
+  // Segmented tabs inside div#authGate > div.auth-card
+  document.querySelectorAll('#inlineAuthCard .auth-tab').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('#inlineAuthCard .auth-tab').forEach((b) => {
+        b.classList.remove('active');
+        b.setAttribute('aria-selected', 'false');
+      });
+      btn.classList.add('active');
+      btn.setAttribute('aria-selected', 'true');
+      const tab = btn.dataset.tab;
+      document.getElementById('tabLogin').style.display = tab === 'login' ? 'block' : 'none';
+      document.getElementById('tabOtp').style.display = tab === 'otp' ? 'block' : 'none';
+      document.getElementById('tabRegister').style.display = tab === 'register' ? 'block' : 'none';
+    });
+  });
 
-  document.getElementById('doLoginBtn').onclick = async () => {
+  // Password show/hide toggle
+  const toggleBtn = document.getElementById('togglePassBtn');
+  const passInput = document.getElementById('loginPass');
+  if (toggleBtn && passInput) {
+    toggleBtn.addEventListener('click', () => {
+      const showing = passInput.type === 'text';
+      passInput.type = showing ? 'password' : 'text';
+      toggleBtn.textContent = showing ? 'Show' : 'Hide';
+    });
+  }
+
+  // Quick Demo Account pills
+  document.querySelectorAll('#inlineAuthCard .quick-fill').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      document.getElementById('loginIdent').value = btn.dataset.e;
+      document.getElementById('loginPass').value = btn.dataset.p;
+      if (!btn.dataset.p) document.getElementById('loginPass').focus();
+    });
+  });
+
+  // Password Login
+  const submitPasswordLogin = async () => {
     try {
       const res = await api('/auth/login', {
         method: 'POST',
         body: {
-          identifier: document.getElementById('loginIdent').value,
+          identifier: document.getElementById('loginIdent').value.trim(),
           password: document.getElementById('loginPass').value,
         },
       });
       if (res.mfaRequired) {
-        showMfaStep(res.challengeId, res.message);
+        pendingMfaChallengeId = res.challengeId;
+        document.getElementById('mfaHint').textContent =
+          res.message || 'Enter the 6-digit code from your authenticator app.';
+        document.getElementById('passwordFormStep').style.display = 'none';
+        document.getElementById('mfaFormStep').style.display = 'block';
+        document.getElementById('mfaCode').value = '';
+        document.getElementById('mfaCode').focus();
         return;
       }
       finishAuth(res);
@@ -247,14 +205,90 @@ function openLoginModal() {
     }
   };
 
-  document.getElementById('doRegisterBtn').onclick = async () => {
+  document.getElementById('doLoginBtn').addEventListener('click', submitPasswordLogin);
+  document.getElementById('loginPass').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') submitPasswordLogin();
+  });
+
+  // Inline MFA Verification
+  document.getElementById('doMfaBtn').addEventListener('click', async () => {
+    try {
+      const res = await api('/auth/mfa/verify', {
+        method: 'POST',
+        body: {
+          challengeId: pendingMfaChallengeId,
+          code: document.getElementById('mfaCode').value.trim(),
+        },
+      });
+      finishAuth(res);
+    } catch (e) {
+      showToast(e.message);
+    }
+  });
+
+  document.getElementById('mfaBackBtn').addEventListener('click', () => {
+    document.getElementById('mfaFormStep').style.display = 'none';
+    document.getElementById('passwordFormStep').style.display = 'block';
+  });
+
+  // Mobile / Email OTP
+  const sendOtpBtn = document.getElementById('sendOtpBtn');
+  sendOtpBtn.addEventListener('click', async () => {
+    const origText = sendOtpBtn.textContent;
+    sendOtpBtn.disabled = true;
+    sendOtpBtn.textContent = 'Sending OTP...';
+    try {
+      const target = document.getElementById('loginPhone').value.trim();
+      const res = await api('/auth/otp/request', {
+        method: 'POST',
+        body: target.includes('@') ? { email: target } : { phone: target },
+      });
+      pendingOtpChallengeId = res.challengeId;
+      document.getElementById('otpHint').textContent =
+        res.channel === 'EMAIL'
+          ? `OTP emailed to ${res.emailMasked}. Check Inbox, All Mail, Sent, or Spam.`
+          : res.sandboxHint || 'OTP sent (demo code: 123456)';
+      document.getElementById('loginCode').value = res.channel === 'EMAIL' ? '' : '123456';
+      document.getElementById('otpStep1').style.display = 'none';
+      document.getElementById('otpStep2').style.display = 'block';
+      document.getElementById('loginCode').focus();
+    } catch (e) {
+      showToast(e.message);
+    } finally {
+      sendOtpBtn.disabled = false;
+      sendOtpBtn.textContent = origText;
+    }
+  });
+
+  document.getElementById('verifyOtpBtn').addEventListener('click', async () => {
+    try {
+      const res = await api('/auth/otp/verify', {
+        method: 'POST',
+        body: {
+          challengeId: pendingOtpChallengeId,
+          code: document.getElementById('loginCode').value.trim(),
+        },
+      });
+      finishAuth(res);
+    } catch (e) {
+      showToast(e.message);
+    }
+  });
+
+  document.getElementById('otpBackBtn').addEventListener('click', () => {
+    document.getElementById('otpStep2').style.display = 'none';
+    document.getElementById('otpStep1').style.display = 'block';
+  });
+
+  // Create Account
+  document.getElementById('doRegisterBtn').addEventListener('click', async () => {
     try {
       const res = await api('/auth/register', {
         method: 'POST',
         body: {
-          name: document.getElementById('regName').value,
-          email: document.getElementById('regEmail').value,
-          phone: document.getElementById('regPhone').value,
+          name: document.getElementById('regName').value.trim(),
+          email: document.getElementById('regEmail').value.trim(),
+          phone: document.getElementById('regPhone').value.trim(),
           password: document.getElementById('regPass').value,
           role: document.getElementById('regRole').value,
         },
@@ -263,40 +297,161 @@ function openLoginModal() {
     } catch (e) {
       showToast(e.message);
     }
-  };
+  });
+}
 
-  let challengeId = null;
-  document.getElementById('sendOtpBtn').onclick = async () => {
-    try {
-      const target = document.getElementById('loginPhone').value.trim();
-      const res = await api('/auth/otp/request', {
-        method: 'POST',
-        body: target.includes('@') ? { email: target } : { phone: target },
-      });
-      challengeId = res.challengeId;
-      document.getElementById('otpHint').textContent =
-        res.channel === 'EMAIL'
-          ? `OTP emailed to ${res.emailMasked}. Check your inbox.`
-          : res.sandboxHint || 'OTP sent';
-      document.getElementById('loginCode').value = res.channel === 'EMAIL' ? '' : '123456';
-      document.getElementById('otpStep1').style.display = 'none';
-      document.getElementById('otpStep2').style.display = 'block';
-    } catch (e) {
-      showToast(e.message);
-    }
-  };
+/* ==================== DIGITAL INDIA ANIMATED NETWORK CANVAS ==================== */
+function initDigitalIndiaBackground() {
+  const canvas = document.getElementById('digitalIndiaCanvas');
+  const gate = document.getElementById('authGate');
+  if (!canvas || !gate) return;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
 
-  document.getElementById('verifyOtpBtn').onclick = async () => {
-    try {
-      const res = await api('/auth/otp/verify', {
-        method: 'POST',
-        body: { challengeId, code: document.getElementById('loginCode').value },
-      });
-      finishAuth(res);
-    } catch (e) {
-      showToast(e.message);
-    }
+  const prefersReduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const hubs = [
+    { label: 'Delhi NCR', x: 0.24, y: 0.22, color: '#FF7A2F' },
+    { label: 'Jaipur', x: 0.14, y: 0.34, color: '#F59E0B' },
+    { label: 'Gwalior', x: 0.28, y: 0.36, color: '#FF7A2F' },
+    { label: 'Lucknow', x: 0.39, y: 0.31, color: '#FFFFFF' },
+    { label: 'Indore', x: 0.22, y: 0.52, color: '#F59E0B' },
+    { label: 'Mumbai', x: 0.12, y: 0.64, color: '#FF7A2F' },
+    { label: 'Pune', x: 0.18, y: 0.72, color: '#FFFFFF' },
+    { label: 'Hyderabad', x: 0.33, y: 0.69, color: '#22C55E' },
+    { label: 'Bengaluru', x: 0.27, y: 0.84, color: '#22C55E' },
+    { label: 'Chennai', x: 0.41, y: 0.83, color: '#10B981' },
+    { label: 'Kolkata', x: 0.52, y: 0.48, color: '#FDE68A' },
+    { label: 'Ahmedabad', x: 0.09, y: 0.49, color: '#FF7A2F' },
+  ];
+
+  const links = [
+    [0, 1], [0, 2], [0, 3], [1, 11], [2, 4], [2, 3], [3, 10],
+    [4, 5], [4, 7], [11, 5], [5, 6], [6, 8], [7, 8], [7, 9],
+    [8, 9], [7, 10], [2, 10],
+  ];
+
+  const packets = links.map((pair, idx) => ({
+    a: pair[0],
+    b: pair[1],
+    t: (idx * 0.19) % 1,
+    speed: 0.0022 + (idx % 4) * 0.00065,
+    color: idx % 3 === 0 ? '#FF8A3D' : idx % 3 === 1 ? '#FFFFFF' : '#34D399',
+  }));
+
+  const stars = Array.from({ length: 42 }, (_, i) => ({
+    x: ((i * 73) % 97) / 97,
+    y: ((i * 41) % 89) / 89,
+    r: 0.8 + (i % 3) * 0.55,
+    phase: i * 0.7,
+  }));
+
+  let w = 0;
+  let h = 0;
+  const resize = () => {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    w = window.innerWidth;
+    h = window.innerHeight;
+    canvas.width = Math.floor(w * dpr);
+    canvas.height = Math.floor(h * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   };
+  resize();
+  window.addEventListener('resize', resize);
+
+  let frame = 0;
+  const draw = () => {
+    if (!gate.classList.contains('hidden')) {
+      frame += 1;
+      ctx.clearRect(0, 0, w, h);
+
+      // Ambient twinkling stars
+      for (const s of stars) {
+        const alpha = 0.16 + 0.22 * Math.sin(frame * 0.02 + s.phase);
+        ctx.fillStyle = `rgba(255, 255, 255, ${alpha.toFixed(3)})`;
+        ctx.beginPath();
+        ctx.arc(s.x * w, s.y * h, s.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Network links
+      for (const [ia, ib] of links) {
+        const a = hubs[ia];
+        const b = hubs[ib];
+        const ax = a.x * w;
+        const ay = a.y * h;
+        const bx = b.x * w;
+        const by = b.y * h;
+        const cx = (ax + bx) / 2;
+        const cy = (ay + by) / 2 - 22;
+
+        const grad = ctx.createLinearGradient(ax, ay, bx, by);
+        grad.addColorStop(0, 'rgba(233, 81, 32, 0.20)');
+        grad.addColorStop(0.5, 'rgba(255, 255, 255, 0.14)');
+        grad.addColorStop(1, 'rgba(34, 197, 94, 0.20)');
+        ctx.strokeStyle = grad;
+        ctx.lineWidth = 1.1;
+        ctx.beginPath();
+        ctx.moveTo(ax, ay);
+        ctx.quadraticCurveTo(cx, cy, bx, by);
+        ctx.stroke();
+      }
+
+      // Animated data packets travelling across Digital India hubs
+      if (!prefersReduced) {
+        for (const p of packets) {
+          p.t = (p.t + p.speed) % 1;
+          const a = hubs[p.a];
+          const b = hubs[p.b];
+          const ax = a.x * w;
+          const ay = a.y * h;
+          const bx = b.x * w;
+          const by = b.y * h;
+          const cx = (ax + bx) / 2;
+          const cy = (ay + by) / 2 - 22;
+          const mt = 1 - p.t;
+          const px = mt * mt * ax + 2 * mt * p.t * cx + p.t * p.t * bx;
+          const py = mt * mt * ay + 2 * mt * p.t * cy + p.t * p.t * by;
+
+          ctx.shadowColor = p.color;
+          ctx.shadowBlur = 10;
+          ctx.fillStyle = p.color;
+          ctx.beginPath();
+          ctx.arc(px, py, 2.6, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.shadowBlur = 0;
+        }
+      }
+
+      // Glowing city hubs
+      for (let i = 0; i < hubs.length; i++) {
+        const hub = hubs[i];
+        const hx = hub.x * w;
+        const hy = hub.y * h;
+        const pulse = (Math.sin(frame * 0.04 + i) + 1) * 0.5;
+
+        ctx.strokeStyle = hub.color === '#22C55E'
+          ? `rgba(34, 197, 94, ${(0.14 + pulse * 0.22).toFixed(3)})`
+          : `rgba(255, 138, 61, ${(0.14 + pulse * 0.24).toFixed(3)})`;
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.arc(hx, hy, 7 + pulse * 7, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.fillStyle = hub.color;
+        ctx.beginPath();
+        ctx.arc(hx, hy, 3.2, 0, Math.PI * 2);
+        ctx.fill();
+
+        if (w >= 960) {
+          ctx.font = '600 10.5px Inter, sans-serif';
+          ctx.fillStyle = 'rgba(226, 232, 240, 0.58)';
+          ctx.fillText(hub.label, hx + 10, hy + 3.5);
+        }
+      }
+    }
+    if (!prefersReduced) requestAnimationFrame(draw);
+  };
+  draw();
 }
 
 /* ==================== ADD NEW PLATFORM / CONNECTOR MODAL ==================== */
@@ -1020,9 +1175,23 @@ document.querySelectorAll('.nav-btn').forEach((btn) => {
   btn.addEventListener('click', () => switchView(btn.dataset.view));
 });
 document.getElementById('brandHome').addEventListener('click', () => switchView('discover'));
-document.getElementById('loginTrigger').addEventListener('click', openLoginModal);
+document.getElementById('loginTrigger').addEventListener('click', handleAuthButtonClick);
 document.getElementById('cartTrigger').addEventListener('click', openCartModal);
-document.getElementById('gateLoginTrigger').addEventListener('click', openLoginModal);
 
-refreshHeaderState();
-openLoginModal();
+initInlineAuth();
+initDigitalIndiaBackground();
+
+if (state.token) {
+  refreshHeaderState().then(() => {
+    if (state.user) {
+      showAppShell();
+      render();
+    } else {
+      state.token = null;
+      localStorage.removeItem('kk_token');
+      showAuthGate();
+    }
+  });
+} else {
+  showAuthGate();
+}

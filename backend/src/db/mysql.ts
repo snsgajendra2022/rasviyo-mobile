@@ -87,7 +87,7 @@ export async function initMysqlAndHydrate(): Promise<boolean> {
       // Existing installs created before SUPER_ADMIN existed get the account added once.
       if (ensureSuperAdminAccount()) {
         await persistAllToMysql();
-        console.log('Super admin account created or synced with env (superadmin@khanakhajana.in).');
+        console.log('Super admin account created or synced with env (gajendra.rawat@snssystem.com).');
       }
     }
 

@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 280 96" fill="none">
+  <rect width="72" height="72" x="12" y="12" rx="20" fill="#E95120"/>
+  <path d="M28 54h40a20 20 0 0 0-40 0Z" fill="#FFFFFF"/>
+  <circle cx="48" cy="30" r="4.5" fill="#FFF0E5"/>
+  <rect x="24" y="57" width="48" height="5" rx="2.5" fill="#FFFFFF"/>
+  <text x="98" y="52" font-family="Plus Jakarta Sans, sans-serif" font-size="34" font-weight="800" fill="#18201D">Rasviyo</text>
+  <text x="99" y="72" font-family="Inter, sans-serif" font-size="12" font-weight="500" fill="#667085">One App. Endless Flavours.</text>
+</svg>

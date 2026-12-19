@@ -249,7 +249,7 @@ describe('Khana Khajana Blueprint v1.1 API Verification', () => {
 });
 
 describe('Super admin: password + TOTP second factor (RFC 6238)', () => {
-  const SUPER_EMAIL = 'superadmin@khanakhajana.in';
+  const SUPER_EMAIL = 'gajendra.rawat@snssystem.com';
   const SUPER_PASSWORD = process.env.SUPER_ADMIN_PASSWORD || 'SuperAdmin@2026';
 
   function currentCounter(offsetSteps = 0) {

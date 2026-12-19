@@ -57,19 +57,19 @@ export async function sendOtpEmail(params: {
   const transporter = createTransporter();
 
   const info = await transporter.sendMail({
-    from: `"Khana Khajana" <${fromEmail}>`,
+    from: `"Rasviyo" <${fromEmail}>`,
     to: params.to,
-    subject: `${params.code} is your Khana Khajana verification code`,
-    text: `Your Khana Khajana one-time verification code is: ${params.code}\n\nThis code expires in ${expires} minutes. If you did not request this code, please ignore this email.\n\nSupport: ${fromEmail}`,
+    subject: `${params.code} is your Rasviyo verification code`,
+    text: `Your Rasviyo one-time verification code is: ${params.code}\n\nThis code expires in ${expires} minutes. If you did not request this code, please ignore this email.\n\nSupport: ${fromEmail}`,
     html: `
-      <div style="font-family:Inter,Arial,sans-serif;max-width:480px;margin:0 auto;padding:24px;background:#FBF8F1;border-radius:16px;border:1px solid #E7E1DA;">
-        <div style="background:#502B57;color:#F4B54B;font-weight:900;font-size:18px;padding:12px 16px;border-radius:10px;display:inline-block;">KHANA KHAJANA</div>
-        <h2 style="color:#231D25;margin:18px 0 8px;">Your Verification Code</h2>
-        <p style="color:#625B63;font-size:14px;line-height:1.5;">Use the 6-digit OTP below to sign in to your Khana Khajana account. This code expires in <strong>${expires} minutes</strong>.</p>
-        <div style="background:#FFFFFF;border:2px dashed #502B57;border-radius:12px;padding:18px;text-align:center;margin:20px 0;">
-          <span style="font-size:32px;font-weight:900;letter-spacing:8px;color:#502B57;">${params.code}</span>
+      <div style="font-family:Inter,Arial,sans-serif;max-width:480px;margin:0 auto;padding:24px;background:#FFF8F1;border-radius:16px;border:1px solid #FDE2CE;">
+        <div style="background:#E95120;color:#FFFFFF;font-weight:900;font-size:18px;padding:10px 16px;border-radius:10px;display:inline-block;">RASVIYO</div>
+        <h2 style="color:#18201D;margin:18px 0 8px;">Your Verification Code</h2>
+        <p style="color:#667085;font-size:14px;line-height:1.5;">Use the 6-digit OTP below to sign in to your Rasviyo account. This code expires in <strong>${expires} minutes</strong>.</p>
+        <div style="background:#FFFFFF;border:2px dashed #E95120;border-radius:12px;padding:18px;text-align:center;margin:20px 0;">
+          <span style="font-size:32px;font-weight:900;letter-spacing:8px;color:#E95120;">${params.code}</span>
         </div>
-        <p style="color:#8D858D;font-size:12px;">If you did not request this code, you can safely ignore this email. Need help? Contact <a href="mailto:${fromEmail}" style="color:#502B57;">${fromEmail}</a>.</p>
+        <p style="color:#98A2B3;font-size:12px;">If you did not request this code, you can safely ignore this email. Need help? Contact <a href="mailto:${fromEmail}" style="color:#E95120;">${fromEmail}</a>.</p>
       </div>
     `,
   });

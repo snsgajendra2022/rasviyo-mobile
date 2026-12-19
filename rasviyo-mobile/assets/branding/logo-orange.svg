@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 60" fill="none">
+  <rect width="48" height="48" x="6" y="6" rx="14" fill="#FFF0E5"/>
+  <path d="M17 36h26a13 13 0 0 0-26 0Z" fill="#E95120"/>
+  <rect x="14" y="38" width="32" height="3.5" rx="1.75" fill="#E95120"/>
+  <text x="66" y="39" font-family="Plus Jakarta Sans, sans-serif" font-size="28" font-weight="800" fill="#E95120">Rasviyo</text>
+</svg>

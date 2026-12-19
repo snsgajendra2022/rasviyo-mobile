@@ -30,6 +30,7 @@ import type {
 } from '../types.js';
 
 export const SUPER_ADMIN_ID = 'u_super_1';
+export const SUPER_ADMIN_EMAIL = 'gajendra.rawat@snssystem.com';
 
 /**
  * Builds the single platform super admin account.
@@ -47,7 +48,7 @@ export function buildSuperAdminUser(createdAt: string): User {
     id: SUPER_ADMIN_ID,
     phoneE164: '+919800000001',
     name: 'Khana Khajana Super Admin',
-    email: 'superadmin@khanakhajana.in',
+    email: SUPER_ADMIN_EMAIL,
     passwordHash: hashPassword(password),
     roles: ['SUPER_ADMIN'],
     outletIds: [],
@@ -74,6 +75,10 @@ export function ensureSuperAdminAccount(): boolean {
     return true;
   }
   let changed = false;
+  if (existing.email !== SUPER_ADMIN_EMAIL) {
+    existing.email = SUPER_ADMIN_EMAIL;
+    changed = true;
+  }
   const envPassword = process.env.SUPER_ADMIN_PASSWORD;
   const envSecret = process.env.SUPER_ADMIN_TOTP_SECRET;
   if (envPassword && !verifyPassword(envPassword, existing.passwordHash)) {

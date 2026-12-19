@@ -3,26 +3,206 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Khana Khajana — Food Delivery, Dining &amp; Connected Marketplace</title>
+    <title>Rasviyo — One App. Endless Flavours. | Digital India Food Marketplace</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@700;800;900&display=swap"
+      rel="stylesheet"
+    />
     <link rel="stylesheet" href="/styles.css" />
   </head>
   <body>
     <div id="authGate" class="auth-gate">
-      <div class="auth-card">
-        <div class="logo-mark">KK</div>
-        <div class="auth-kicker">KHANA KHAJANA</div>
-        <h1>Welcome back</h1>
-        <p>Sign in to discover restaurants, manage bookings, and access connected platforms.</p>
-        <button id="gateLoginTrigger" class="btn auth-cta">Sign in with mobile OTP</button>
+      <!-- Modern Digital India Multi-Layer Animated Background -->
+      <div class="di-bg" aria-hidden="true">
+        <div class="di-aurora di-aurora-saffron"></div>
+        <div class="di-aurora di-aurora-emerald"></div>
+        <div class="di-aurora di-aurora-gold"></div>
+        <div class="di-grid"></div>
+        <div class="di-orbit di-orbit-1"></div>
+        <div class="di-orbit di-orbit-2"></div>
+        <div class="di-orbit di-orbit-3"></div>
+        <canvas id="digitalIndiaCanvas" class="di-canvas"></canvas>
+      </div>
+
+      <div class="auth-shell">
+        <div class="auth-showcase">
+          <div class="auth-brand-row">
+            <div class="logo-mark rasviyo-mark" aria-hidden="true">
+              <svg width="26" height="26" viewBox="0 0 28 28" fill="none">
+                <path d="M5 19.5H23" stroke="#FFFFFF" stroke-width="2.4" stroke-linecap="round"/>
+                <path d="M7 19.5C7 14.5 10.1 11 14 11C17.9 11 21 14.5 21 19.5" stroke="#FFFFFF" stroke-width="2.4" stroke-linecap="round"/>
+                <circle cx="14" cy="8.2" r="1.8" fill="#FDE68A"/>
+                <path d="M11 15.8C11.8 14.2 13 13.5 14.5 13.5" stroke="#FFF0E5" stroke-width="1.8" stroke-linecap="round"/>
+              </svg>
+            </div>
+            <div>
+              <div class="auth-brand-name">Rasviyo</div>
+              <div class="auth-brand-tag">One App. Endless Flavours.</div>
+            </div>
+          </div>
+
+          <div class="auth-pill">
+            <span class="di-tri-dot"><i></i><i></i><i></i></span>
+            DIGITAL INDIA · 36 STATES &amp; UTs · RASVIYO CONNECT
+          </div>
+
+          <h1 class="auth-hero-title">
+            India's next-gen <span class="di-text-gradient">connected food</span> marketplace.
+          </h1>
+          <p class="auth-hero-sub">
+            Discover local kitchens, compare real-time prices across authorized platforms, book tables, and manage multi-tenant commerce across every PIN code in India.
+          </p>
+
+          <div class="auth-feature-grid">
+            <div class="auth-feature">
+              <strong>36 States &amp; UTs</strong>
+              <span>PIN-Code &amp; GPS Serviceability</span>
+            </div>
+            <div class="auth-feature">
+              <strong>Rasviyo Connect</strong>
+              <span>35 Super Admin Integration Screens</span>
+            </div>
+            <div class="auth-feature">
+              <strong>Live Price Compare</strong>
+              <span>Direct + POS + ONDC Offers</span>
+            </div>
+            <div class="auth-feature">
+              <strong>Enterprise Security</strong>
+              <span>TOTP MFA &amp; AES-256-GCM Vault</span>
+            </div>
+          </div>
+
+          <div class="di-live-ticker" aria-hidden="true">
+            <span class="di-pulse"></span>
+            <span>Live Network: Delhi NCR · Mumbai · Bengaluru · Gwalior · Indore · Hyderabad · Jaipur</span>
+          </div>
+        </div>
+
+        <!-- Inline Login directly inside div#authGate > div.auth-card (No Popup Modal) -->
+        <div class="auth-card" id="inlineAuthCard">
+          <div class="auth-card-head">
+            <div class="logo-mark rasviyo-mark" aria-hidden="true">
+              <svg width="24" height="24" viewBox="0 0 28 28" fill="none">
+                <path d="M5 19.5H23" stroke="#FFFFFF" stroke-width="2.4" stroke-linecap="round"/>
+                <path d="M7 19.5C7 14.5 10.1 11 14 11C17.9 11 21 14.5 21 19.5" stroke="#FFFFFF" stroke-width="2.4" stroke-linecap="round"/>
+                <circle cx="14" cy="8.2" r="1.8" fill="#FDE68A"/>
+              </svg>
+            </div>
+            <div class="auth-card-title-wrap">
+              <div class="auth-kicker">RASVIYO PORTAL</div>
+              <h1>Welcome back</h1>
+            </div>
+          </div>
+          <p class="auth-card-sub">
+            Sign in directly with password, mobile/email OTP, or create your Rasviyo account.
+          </p>
+
+          <div class="auth-segmented" role="tablist" aria-label="Sign in method">
+            <button type="button" class="auth-tab active" data-tab="login" role="tab" aria-selected="true">Password</button>
+            <button type="button" class="auth-tab" data-tab="otp" role="tab" aria-selected="false">Mobile / Email OTP</button>
+            <button type="button" class="auth-tab" data-tab="register" role="tab" aria-selected="false">Create Account</button>
+          </div>
+
+          <!-- Tab 1: Password Login (+ inline MFA step) -->
+          <div id="tabLogin" class="auth-pane">
+            <div id="passwordFormStep">
+              <div class="field">
+                <label for="loginIdent">Email or Mobile Number</label>
+                <input id="loginIdent" value="aarav@khanakhajana.in" placeholder="you@rasviyo.in or 10-digit mobile" autocomplete="username" />
+              </div>
+              <div class="field">
+                <label for="loginPass">Password</label>
+                <div class="pass-wrap">
+                  <input id="loginPass" type="password" value="Customer@123" placeholder="Enter your password" autocomplete="current-password" />
+                  <button type="button" id="togglePassBtn" class="pass-toggle" aria-label="Show or hide password">Show</button>
+                </div>
+              </div>
+              <button type="button" class="btn auth-cta" id="doLoginBtn">Sign in to Rasviyo</button>
+
+              <div class="quick-demo-box">
+                <div class="quick-demo-label">QUICK DEMO ACCOUNTS (MYSQL SEEDED)</div>
+                <div class="chips">
+                  <button type="button" class="chip sm quick-fill" data-e="aarav@khanakhajana.in" data-p="Customer@123">Customer</button>
+                  <button type="button" class="chip sm quick-fill" data-e="partner@khanakhajana.in" data-p="Partner@123">Partner</button>
+                  <button type="button" class="chip sm quick-fill" data-e="rider@khanakhajana.in" data-p="Rider@123">Rider</button>
+                  <button type="button" class="chip sm quick-fill" data-e="admin@khanakhajana.in" data-p="Admin@123">Ops Admin</button>
+                  <button type="button" class="chip sm quick-fill" data-e="gajendra.rawat@snssystem.com" data-p="" title="Enter Super Admin password, then 6-digit authenticator code">Super Admin (MFA)</button>
+                </div>
+              </div>
+            </div>
+
+            <div id="mfaFormStep" style="display:none">
+              <p id="mfaHint" class="badge success" style="margin-bottom:14px;display:block"></p>
+              <div class="field">
+                <label for="mfaCode">6-Digit Authenticator Code</label>
+                <input id="mfaCode" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="000000" />
+              </div>
+              <button type="button" class="btn auth-cta" id="doMfaBtn">Verify &amp; Sign In</button>
+              <button type="button" class="btn secondary auth-cta-sec" id="mfaBackBtn">Back to Password Login</button>
+            </div>
+          </div>
+
+          <!-- Tab 2: Mobile / Email OTP -->
+          <div id="tabOtp" class="auth-pane" style="display:none">
+            <div id="otpStep1">
+              <div class="field">
+                <label for="loginPhone">Email Address or Mobile Number (+91)</label>
+                <input id="loginPhone" value="snssystem.gajendra@gmail.com" placeholder="you@gmail.com or 10-digit mobile" />
+              </div>
+              <button type="button" class="btn auth-cta" id="sendOtpBtn">Send 6-Digit OTP</button>
+            </div>
+            <div id="otpStep2" style="display:none">
+              <p id="otpHint" class="badge success" style="margin-bottom:12px;display:block"></p>
+              <div class="field">
+                <label for="loginCode">Enter 6-Digit OTP</label>
+                <input id="loginCode" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="Enter 6-digit code" />
+              </div>
+              <button type="button" class="btn auth-cta" id="verifyOtpBtn">Verify &amp; Sign In</button>
+              <button type="button" class="btn secondary auth-cta-sec" id="otpBackBtn">Change Email / Mobile</button>
+            </div>
+          </div>
+
+          <!-- Tab 3: Create Account -->
+          <div id="tabRegister" class="auth-pane" style="display:none">
+            <div class="field"><label for="regName">Full Name</label><input id="regName" placeholder="e.g. Rohan Verma" /></div>
+            <div class="reg-grid">
+              <div class="field"><label for="regEmail">Email</label><input id="regEmail" type="email" placeholder="rohan@example.in" /></div>
+              <div class="field"><label for="regPhone">Mobile (+91)</label><input id="regPhone" placeholder="9876500001" /></div>
+            </div>
+            <div class="reg-grid">
+              <div class="field"><label for="regPass">Password</label><input id="regPass" type="password" placeholder="Min 6 chars" /></div>
+              <div class="field">
+                <label for="regRole">Role</label>
+                <select id="regRole">
+                  <option value="CUSTOMER">Customer</option>
+                  <option value="PARTNER_OWNER">Restaurant Partner</option>
+                  <option value="RIDER">Delivery Partner</option>
+                </select>
+              </div>
+            </div>
+            <button type="button" class="btn auth-cta" id="doRegisterBtn">Create Rasviyo Account</button>
+          </div>
+
+          <div class="auth-meta">Customer · Restaurant Partner · Ops Admin · Super Admin (MFA)</div>
+        </div>
       </div>
     </div>
+
     <header class="topbar app-shell hidden">
       <div class="topbar-inner">
         <div class="brand" id="brandHome" role="button" tabindex="0">
-          <div class="logo-mark">KK</div>
+          <div class="logo-mark rasviyo-mark" aria-hidden="true">
+            <svg width="22" height="22" viewBox="0 0 28 28" fill="none">
+              <path d="M5 19.5H23" stroke="#FFFFFF" stroke-width="2.4" stroke-linecap="round"/>
+              <path d="M7 19.5C7 14.5 10.1 11 14 11C17.9 11 21 14.5 21 19.5" stroke="#FFFFFF" stroke-width="2.4" stroke-linecap="round"/>
+              <circle cx="14" cy="8.2" r="1.8" fill="#FDE68A"/>
+            </svg>
+          </div>
           <div>
-            <div class="brand-title">Khana Khajana</div>
-            <div class="brand-sub">Modern Indian Food Market · Gwalior &amp; Datia</div>
+            <div class="brand-title">Rasviyo</div>
+            <div class="brand-sub">One App. Endless Flavours. · Rasviyo Connect</div>
           </div>
         </div>
 
@@ -38,18 +218,18 @@
 
         <div class="header-actions">
           <button id="cartTrigger" class="pill-btn accent-pill" title="Open cart">
-            Cart (<span id="cartCount">0</span>)
+            Cart · <span id="cartCount">0</span>
           </button>
-          <button id="loginTrigger" class="pill-btn primary-pill">Sign in (OTP)</button>
+          <button id="loginTrigger" class="pill-btn primary-pill">Sign in</button>
         </div>
       </div>
     </header>
 
     <main id="app" class="container app-shell hidden">
-      <div class="loading">Loading Khana Khajana...</div>
+      <div class="loading">Loading Rasviyo...</div>
     </main>
 
-    <!-- Reusable Slide-Over / Modal Root -->
+    <!-- Reusable Slide-Over / Modal Root (used for Cart & Platform Setup, NOT login) -->
     <div id="modalRoot" class="modal-backdrop hidden" aria-hidden="true">
       <div class="modal-panel" id="modalPanel"></div>
     </div>

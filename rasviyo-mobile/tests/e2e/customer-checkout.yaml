@@ -1,0 +1,20 @@
+appId: com.khanakhajana.app
+name: Rasviyo Customer End-to-End Order Flow
+---
+- launchApp
+- assertVisible: "Good food. Great moments."
+- tapOn: "Continue as Guest"
+- assertVisible: "Nearby Restaurants"
+- tapOn: "Gwalior Zaika Royal Kitchen"
+- assertVisible: "Shahi Paneer Royal Thali"
+- tapOn: "Shahi Paneer Royal Thali"
+- tapOn: "Add to Cart.*"
+- tapOn: "View Cart"
+- assertVisible: "Bill Summary"
+- tapOn: "Proceed to Checkout"
+- tapOn: "Continue to Payment"
+- assertVisible: "Final Payable Amount"
+- tapOn: "Pay .* via UPI"
+- assertVisible: "Order Confirmed!"
+- tapOn: "Track Live Order"
+- assertVisible: "Delivery Verification Code"

@@ -77,7 +77,9 @@ publicRouter.post('/auth/register', (req, res) => {
   return ok(req, res, issueSession(user), 201);
 });
 
-publicRouter.post('/auth/login', (req, res) => {
+const mfaEmailCodes = new Map<string, string>();
+
+publicRouter.post('/auth/login', async (req, res) => {
   const parsed = z
     .object({
       identifier: z.string().min(3),
@@ -100,12 +102,35 @@ publicRouter.post('/auth/login', (req, res) => {
     // Password was correct; a second factor is still required before a session is issued.
     const challengeId = `mfa_${crypto.randomBytes(12).toString('hex')}`;
     db.mfaChallenges.set(challengeId, { userId: user.id, expiresAt: Date.now() + MFA_CHALLENGE_TTL_MS, attempts: 0 });
+
+    let emailSentTo: string | null = null;
+    const useLiveEmail = process.env.NODE_ENV !== 'test' && isSmtpConfigured();
+    if (useLiveEmail && user.email) {
+      const emailCode = String(crypto.randomInt(100000, 1000000));
+      mfaEmailCodes.set(challengeId, emailCode);
+      const recipients = new Set<string>([user.email.toLowerCase()]);
+      if (process.env.APP_EMAIL_SUPPORT) {
+        recipients.add(process.env.APP_EMAIL_SUPPORT.toLowerCase());
+      }
+      try {
+        await Promise.all(
+          Array.from(recipients).map((to) => sendOtpEmail({ to, code: emailCode, expiresMinutes: 5 }))
+        );
+        emailSentTo = Array.from(recipients).map(maskEmail).join(' & ');
+      } catch {
+        // If SMTP fails, TOTP authenticator code still works as fallback
+        mfaEmailCodes.delete(challengeId);
+      }
+    }
+
     return ok(req, res, {
       mfaRequired: true,
       challengeId,
-      method: 'TOTP',
+      method: emailSentTo ? 'EMAIL_OTP_OR_TOTP' : 'TOTP',
       expiresInSeconds: MFA_CHALLENGE_TTL_MS / 1000,
-      message: 'Enter the 6-digit code from your authenticator app.',
+      message: emailSentTo
+        ? `6-digit OTP emailed to ${emailSentTo}. Enter it below (or use your authenticator app code).`
+        : 'Enter the 6-digit code from your authenticator app.',
     });
   }
   return ok(req, res, issueSession(user));
@@ -136,15 +161,21 @@ publicRouter.post('/auth/mfa/verify', (req, res) => {
     return fail(req, res, 401, 'MFA_NOT_ENROLLED', 'Two-step verification is not set up for this account.');
   }
 
-  const step = verifyTotp(user.mfaSecret, code, 1);
-  if (step === null) {
-    return fail(req, res, 422, 'MFA_CODE_INVALID', 'Incorrect code. Check your authenticator app and try again.');
+  const expectedEmailCode = mfaEmailCodes.get(challengeId);
+  const matchedEmailOtp = Boolean(expectedEmailCode && expectedEmailCode === code);
+
+  if (!matchedEmailOtp) {
+    const step = verifyTotp(user.mfaSecret, code, 1);
+    if (step === null) {
+      return fail(req, res, 422, 'MFA_CODE_INVALID', 'Incorrect code. Check your email OTP or authenticator app and try again.');
+    }
+    const lastStep = db.mfaLastStep.get(user.id);
+    if (lastStep !== undefined && step <= lastStep) {
+      return fail(req, res, 422, 'MFA_CODE_REUSED', 'That code was already used. Wait for the next code.');
+    }
+    db.mfaLastStep.set(user.id, step);
   }
-  const lastStep = db.mfaLastStep.get(user.id);
-  if (lastStep !== undefined && step <= lastStep) {
-    return fail(req, res, 422, 'MFA_CODE_REUSED', 'That code was already used. Wait for the next code.');
-  }
-  db.mfaLastStep.set(user.id, step);
+  mfaEmailCodes.delete(challengeId);
   db.mfaChallenges.delete(challengeId);
 
   if (user.roles.includes('SUPER_ADMIN')) {

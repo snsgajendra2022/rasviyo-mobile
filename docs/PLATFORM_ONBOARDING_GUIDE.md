@@ -6,7 +6,7 @@
 - Clearly distinguish **Demo Sandbox** (`isSandbox: true`, `authorizationStatus: 'SANDBOX_DEMO'`) from live commercial integrations (`isSandbox: false`, `authorizationStatus: 'AUTHORIZED'`).
 
 ## 2. Step-by-Step Onboarding in Super Admin Portal
-1. Sign in as **Super Admin** (`superadmin@khanakhajana.in` + password + 6-digit TOTP authenticator code).
+1. Sign in as **Super Admin** (`gajendra.rawat@snssystem.com` + password + 6-digit TOTP authenticator code).
 2. Open **Platform Integrations → Screen 03 (Available Integrations)** or **Screen 04 (Add New Platform)**.
 3. Fill Basic Information, select the Adapter, set Authorization Status, configure HTTPS API Base URL (SSRF guard blocks HTTP and private/local hosts), enter credentials (encrypted with AES-256-GCM immediately), choose Ordering Models (A–E), Capabilities (15 flags), and Initial City/PIN coverage.
 4. Open **Screen 10 (Webhook Configuration)** to set the signing secret and require `x-platform-signature` HMAC-SHA256 verification.

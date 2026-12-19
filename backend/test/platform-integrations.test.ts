@@ -42,7 +42,7 @@ async function req(
 async function loginAsSuperAdmin(): Promise<string> {
   const password = process.env.SUPER_ADMIN_PASSWORD || 'SuperAdmin@2026';
   const step1 = await req('POST', '/api/v1/auth/login', {
-    body: { identifier: 'superadmin@khanakhajana.in', password },
+    body: { identifier: 'gajendra.rawat@snssystem.com', password },
   });
   assert.equal(step1.status, 200);
   const secret = db.users.get(SUPER_ADMIN_ID)!.mfaSecret!;
