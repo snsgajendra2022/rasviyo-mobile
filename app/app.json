@@ -1,0 +1,21 @@
+{
+  "expo": {
+    "name": "Rasviyo",
+    "slug": "rasviyo",
+    "version": "1.1.0",
+    "scheme": "khanakhajana",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "platforms": ["ios", "android", "web"],
+    "web": {
+      "bundler": "metro"
+    },
+    "plugins": ["expo-router"],
+    "ios": {
+      "bundleIdentifier": "com.khanakhajana.app"
+    },
+    "android": {
+      "package": "com.khanakhajana.app"
+    }
+  }
+}

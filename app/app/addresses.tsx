@@ -1,0 +1,179 @@
+import { Ionicons } from '@expo/vector-icons';
+import { useRouter } from 'expo-router';
+import React, { useState } from 'react';
+import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { apiRequest } from '../src/api';
+import { PrimaryButton, StatusBadge } from '../src/components/Ui';
+import { useApp } from '../src/context/AppContext';
+import { colors, radius } from '../src/theme';
+
+/**
+ * C07–C12: Saved Addresses, Manual Entry & Zone Serviceability Check
+ */
+export default function AddressesScreen() {
+  const router = useRouter();
+  const { addresses, selectedAddress, selectAddress, refreshAddresses } = useApp();
+  const [adding, setAdding] = useState(false);
+  const [label, setLabel] = useState<'Home' | 'Work' | 'Other'>('Home');
+  const [line1, setLine1] = useState('');
+  const [landmark, setLandmark] = useState('');
+  const [zoneId, setZoneId] = useState('zone_gwl_central');
+
+  const saveNew = async () => {
+    if (line1.trim().length < 4) {
+      Alert.alert('Incomplete address', 'Enter house/building and street details.');
+      return;
+    }
+    try {
+      const created = await apiRequest<any>('/me/addresses', {
+        method: 'POST',
+        body: {
+          label,
+          line1: line1.trim(),
+          landmark: landmark.trim() || undefined,
+          city: zoneId === 'zone_datia_core' ? 'Datia' : 'Gwalior',
+          zoneId,
+        },
+      });
+      await refreshAddresses();
+      await selectAddress(created);
+      setAdding(false);
+      setLine1('');
+      setLandmark('');
+    } catch (e: any) {
+      Alert.alert('Could not save address', e.message);
+    }
+  };
+
+  return (
+    <SafeAreaView style={s.safe}>
+      <View style={s.head}>
+        <Pressable onPress={() => router.back()} style={s.back}>
+          <Ionicons name="arrow-back" size={24} color={colors.ink} />
+        </Pressable>
+        <Text style={s.title}>Delivery addresses</Text>
+      </View>
+
+      <ScrollView contentContainerStyle={s.body}>
+        {addresses.map((addr) => {
+          const isSelected = selectedAddress?.id === addr.id;
+          return (
+            <Pressable
+              key={addr.id}
+              style={[s.card, isSelected && s.cardSelected]}
+              onPress={async () => {
+                await selectAddress(addr);
+                router.back();
+              }}
+            >
+              <View style={s.row}>
+                <Text style={s.addrLabel}>{addr.label}</Text>
+                <StatusBadge
+                  label={addr.serviceable ? 'Serviceable' : 'Outside Zone'}
+                  tone={addr.serviceable ? 'success' : 'error'}
+                />
+              </View>
+              <Text style={s.line1}>{addr.line1}</Text>
+              {addr.landmark && <Text style={s.sub}>Landmark: {addr.landmark}</Text>}
+              <Text style={s.sub}>{addr.city}</Text>
+            </Pressable>
+          );
+        })}
+
+        {!adding ? (
+          <PrimaryButton label="+ Add new address manually" variant="secondary" onPress={() => setAdding(true)} />
+        ) : (
+          <View style={s.card}>
+            <Text style={s.addrLabel}>New address</Text>
+            <View style={s.pills}>
+              {(['Home', 'Work', 'Other'] as const).map((l) => (
+                <Pressable key={l} style={[s.pill, label === l && s.pillActive]} onPress={() => setLabel(l)}>
+                  <Text style={[s.pillTxt, label === l && { color: '#fff' }]}>{l}</Text>
+                </Pressable>
+              ))}
+            </View>
+
+            <TextInput
+              value={line1}
+              onChangeText={setLine1}
+              placeholder="House / Flat / Street address"
+              placeholderTextColor={colors.inkMuted}
+              style={s.input}
+            />
+            <TextInput
+              value={landmark}
+              onChangeText={setLandmark}
+              placeholder="Landmark (optional)"
+              placeholderTextColor={colors.inkMuted}
+              style={s.input}
+            />
+
+            <Text style={[s.sub, { marginTop: 10, fontWeight: '700' }]}>Service Zone</Text>
+            <View style={s.pills}>
+              {[
+                ['zone_gwl_central', 'Gwalior Central'],
+                ['zone_gwl_morar', 'Morar'],
+                ['zone_datia_core', 'Datia'],
+              ].map(([id, name]) => (
+                <Pressable key={id} style={[s.pill, zoneId === id && s.pillActive]} onPress={() => setZoneId(id)}>
+                  <Text style={[s.pillTxt, zoneId === id && { color: '#fff' }]}>{name}</Text>
+                </Pressable>
+              ))}
+            </View>
+
+            <View style={{ flexDirection: 'row', gap: 10, marginTop: 14 }}>
+              <View style={{ flex: 1 }}>
+                <PrimaryButton label="Cancel" variant="secondary" onPress={() => setAdding(false)} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <PrimaryButton label="Save address" onPress={saveNew} />
+              </View>
+            </View>
+          </View>
+        )}
+      </ScrollView>
+    </SafeAreaView>
+  );
+}
+
+const s = StyleSheet.create({
+  safe: { flex: 1, backgroundColor: colors.canvas },
+  head: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 16 },
+  back: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
+  title: { fontSize: 22, fontWeight: '800', color: colors.ink },
+  body: { padding: 16, gap: 12 },
+  card: {
+    backgroundColor: colors.surface,
+    borderRadius: radius.lg,
+    padding: 16,
+    borderWidth: 1,
+    borderColor: colors.line,
+  },
+  cardSelected: { borderColor: colors.primary, borderWidth: 2 },
+  row: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  addrLabel: { fontSize: 16, fontWeight: '800', color: colors.ink },
+  line1: { fontSize: 14, color: colors.ink, marginTop: 6, fontWeight: '600' },
+  sub: { fontSize: 12, color: colors.inkSecondary, marginTop: 3 },
+  pills: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 10 },
+  pill: {
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: radius.pill,
+    borderWidth: 1,
+    borderColor: colors.line,
+    backgroundColor: colors.canvas,
+  },
+  pillActive: { backgroundColor: colors.primary, borderColor: colors.primary },
+  pillTxt: { fontSize: 12, fontWeight: '700', color: colors.inkSecondary },
+  input: {
+    marginTop: 10,
+    minHeight: 44,
+    backgroundColor: colors.canvas,
+    borderRadius: radius.sm,
+    borderWidth: 1,
+    borderColor: colors.line,
+    paddingHorizontal: 12,
+    color: colors.ink,
+  },
+});

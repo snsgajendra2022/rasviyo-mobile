@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Khana Khajana — Food Delivery, Dining &amp; Connected Marketplace</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <div id="authGate" class="auth-gate">
+      <div class="auth-card">
+        <div class="logo-mark">KK</div>
+        <div class="auth-kicker">KHANA KHAJANA</div>
+        <h1>Welcome back</h1>
+        <p>Sign in to discover restaurants, manage bookings, and access connected platforms.</p>
+        <button id="gateLoginTrigger" class="btn auth-cta">Sign in with mobile OTP</button>
+      </div>
+    </div>
+    <header class="topbar app-shell hidden">
+      <div class="topbar-inner">
+        <div class="brand" id="brandHome" role="button" tabindex="0">
+          <div class="logo-mark">KK</div>
+          <div>
+            <div class="brand-title">Khana Khajana</div>
+            <div class="brand-sub">Modern Indian Food Market · Gwalior &amp; Datia</div>
+          </div>
+        </div>
+
+        <nav class="nav" aria-label="Primary navigation">
+          <button class="nav-btn active" data-view="discover">Discover</button>
+          <button class="nav-btn" data-view="dining">Dine-in</button>
+          <button class="nav-btn customer-nav" data-view="orders">Orders &amp; Bookings</button>
+          <button class="nav-btn staff-nav" data-view="partner" hidden>Partner Portal</button>
+          <button class="nav-btn admin-nav" data-view="integrations" hidden>Platform Integrations</button>
+          <button class="nav-btn admin-nav" data-view="ops" hidden>Admin Console</button>
+          <button class="nav-btn customer-nav" data-view="privacy">Privacy</button>
+        </nav>
+
+        <div class="header-actions">
+          <button id="cartTrigger" class="pill-btn accent-pill" title="Open cart">
+            Cart (<span id="cartCount">0</span>)
+          </button>
+          <button id="loginTrigger" class="pill-btn primary-pill">Sign in (OTP)</button>
+        </div>
+      </div>
+    </header>
+
+    <main id="app" class="container app-shell hidden">
+      <div class="loading">Loading Khana Khajana...</div>
+    </main>
+
+    <!-- Reusable Slide-Over / Modal Root -->
+    <div id="modalRoot" class="modal-backdrop hidden" aria-hidden="true">
+      <div class="modal-panel" id="modalPanel"></div>
+    </div>
+
+    <!-- Toast Notification -->
+    <div id="toast" class="toast hidden"></div>
+
+    <script src="/integrations/registry.js"></script>
+    <script src="/integrations/screens-core.js"></script>
+    <script src="/integrations/screens-mapping.js"></script>
+    <script src="/integrations/screens-ops.js"></script>
+    <script src="/app.js"></script>
+  </body>
+</html>

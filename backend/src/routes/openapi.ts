@@ -1,0 +1,292 @@
+import { Router } from 'express';
+
+export const openapiRouter = Router();
+
+export const OPENAPI_SPEC = {
+  openapi: '3.0.3',
+  info: {
+    title: 'Khana Khajana Universal Food Marketplace & Platform Integration API',
+    version: '2.0.0',
+    description:
+      'Centralized multi-platform food commerce, global geographical hierarchy, universal restaurant master, multi-platform price comparison, order routing (Models A–E), sync engine, encrypted credential vault, and Super Admin analytics API.',
+  },
+  servers: [{ url: '/api/v1', description: 'Khana Khajana API v1' }],
+  components: {
+    securitySchemes: {
+      BearerAuth: { type: 'http', scheme: 'bearer', bearerFormat: 'SessionToken' },
+    },
+    schemas: {
+      PlatformIntegration: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', example: 'plat_direct_kk' },
+          code: { type: 'string', example: 'KK_DIRECT' },
+          name: { type: 'string', example: 'Khana Khajana Direct Network' },
+          status: {
+            type: 'string',
+            enum: ['CONNECTED', 'DISCONNECTED', 'SYNCHRONIZING', 'AUTH_EXPIRED', 'CONFIG_REQUIRED', 'RATE_LIMITED', 'MAINTENANCE', 'FAILED'],
+          },
+          isSandbox: { type: 'boolean' },
+          authorizationStatus: { type: 'string', enum: ['AUTHORIZED', 'SANDBOX_DEMO', 'PENDING_AUTHORIZATION', 'REVOKED'] },
+          orderingModels: {
+            type: 'array',
+            items: { type: 'string', enum: ['DIRECT', 'INTEGRATED_EXTERNAL', 'RESTAURANT_WEBSITE', 'REFERRAL_EXTERNAL', 'ONDC'] },
+          },
+          capabilities: { type: 'array', items: { type: 'string' } },
+        },
+      },
+      ErrorResponse: {
+        type: 'object',
+        properties: {
+          error: {
+            type: 'object',
+            properties: {
+              code: { type: 'string', example: 'UNSUPPORTED_CAPABILITY' },
+              message: { type: 'string' },
+              requestId: { type: 'string' },
+              retryable: { type: 'boolean' },
+            },
+          },
+        },
+      },
+    },
+  },
+  tags: [
+    { name: 'Super Admin — Platform Integrations' },
+    { name: 'Super Admin — Global Geography' },
+    { name: 'Super Admin — Master Catalog & Mapping' },
+    { name: 'Super Admin — Sync, Health & Errors' },
+    { name: 'Super Admin — Orders, Commissions & Settlements' },
+    { name: 'Super Admin — Reports, Permissions & Audit' },
+    { name: 'Customer — Universal Marketplace Discovery & Ordering' },
+  ],
+  paths: {
+    '/admin/integrations/dashboard': {
+      get: {
+        tags: ['Super Admin — Platform Integrations'],
+        summary: 'Live Integration Dashboard KPIs & health indicators',
+        security: [{ BearerAuth: [] }],
+        responses: { '200': { description: 'Dynamic dashboard metrics and platform status counts' } },
+      },
+    },
+    '/admin/integrations/platforms': {
+      get: {
+        tags: ['Super Admin — Platform Integrations'],
+        summary: 'List all connected integration platforms',
+        security: [{ BearerAuth: [] }],
+        responses: { '200': { description: 'Array of PlatformIntegration objects' } },
+      },
+      post: {
+        tags: ['Super Admin — Platform Integrations'],
+        summary: 'Register a new platform integration (SSRF-validated, encrypted credentials)',
+        security: [{ BearerAuth: [] }],
+        responses: {
+          '201': { description: 'Platform created' },
+          '422': { description: 'SSRF_BLOCKED or invalid configuration' },
+        },
+      },
+    },
+    '/admin/integrations/available': {
+      get: {
+        tags: ['Super Admin — Platform Integrations'],
+        summary: 'List available integration templates and adapter capability manifests',
+        security: [{ BearerAuth: [] }],
+        responses: { '200': { description: 'Templates and adapter manifests' } },
+      },
+    },
+    '/admin/integrations/platforms/{id}': {
+      get: {
+        tags: ['Super Admin — Platform Integrations'],
+        summary: 'Get full platform overview (masked credentials, API config, webhook, coverage, manifest)',
+        security: [{ BearerAuth: [] }],
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+        responses: { '200': { description: 'Platform detail overview' } },
+      },
+      patch: {
+        tags: ['Super Admin — Platform Integrations'],
+        summary: 'Edit platform, toggle enable/disable, or toggle maintenance mode',
+        security: [{ BearerAuth: [] }],
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+        responses: { '200': { description: 'Updated platform' } },
+      },
+    },
+    '/admin/integrations/platforms/{id}/credentials': {
+      get: {
+        tags: ['Super Admin — Platform Integrations'],
+        summary: 'List masked credentials for a platform (plaintext never returned)',
+        security: [{ BearerAuth: [] }],
+        responses: { '200': { description: 'Masked credentials' } },
+      },
+      post: {
+        tags: ['Super Admin — Platform Integrations'],
+        summary: 'Store encrypted AES-256-GCM credentials for a platform',
+        security: [{ BearerAuth: [] }],
+        responses: { '201': { description: 'Credential stored' } },
+      },
+    },
+    '/admin/integrations/platforms/{id}/test': {
+      post: {
+        tags: ['Super Admin — Platform Integrations'],
+        summary: 'Execute an adapter operation in the Integration Testing Console',
+        security: [{ BearerAuth: [] }],
+        responses: {
+          '200': { description: 'Adapter operation response' },
+          '422': { description: 'UNSUPPORTED_CAPABILITY when adapter manifest does not support operation' },
+        },
+      },
+    },
+    '/admin/geo/hierarchy': {
+      get: {
+        tags: ['Super Admin — Global Geography'],
+        summary: 'Full Country -> State -> District -> City -> Locality -> PIN -> Delivery Zone hierarchy',
+        security: [{ BearerAuth: [] }],
+        responses: { '200': { description: 'Geographical hierarchy & platform coverage mappings' } },
+      },
+    },
+    '/admin/geo/{level}/{id}/toggle': {
+      patch: {
+        tags: ['Super Admin — Global Geography'],
+        summary: 'Activate or deactivate marketplace services at any geographical level',
+        security: [{ BearerAuth: [] }],
+        responses: { '200': { description: 'Updated geographical entity' } },
+      },
+    },
+    '/admin/master/restaurants': {
+      get: {
+        tags: ['Super Admin — Master Catalog & Mapping'],
+        summary: 'List Universal Restaurant Master, branches, and duplicate review mappings',
+        security: [{ BearerAuth: [] }],
+        responses: { '200': { description: 'Restaurant master records and mappings' } },
+      },
+    },
+    '/admin/master/catalog': {
+      get: {
+        tags: ['Super Admin — Master Catalog & Mapping'],
+        summary: 'List 20 master categories, category mappings, universal food items, platform offers, and price history',
+        security: [{ BearerAuth: [] }],
+        responses: { '200': { description: 'Catalog and category mapping records' } },
+      },
+    },
+    '/admin/integrations/sync/trigger': {
+      post: {
+        tags: ['Super Admin — Sync, Health & Errors'],
+        summary: 'Trigger a platform synchronization job (FULL, INCREMENTAL, MENU, PRICE_ONLY, etc.)',
+        security: [{ BearerAuth: [] }],
+        responses: { '201': { description: 'Sync job result' } },
+      },
+    },
+    '/admin/orders': {
+      get: {
+        tags: ['Super Admin — Orders, Commissions & Settlements'],
+        summary: 'Universal order management with country/state/city/platform/status filters',
+        security: [{ BearerAuth: [] }],
+        responses: { '200': { description: 'Orders and referral transactions' } },
+      },
+    },
+    '/admin/commissions': {
+      get: {
+        tags: ['Super Admin — Orders, Commissions & Settlements'],
+        summary: 'List commission rules with effective dates and history',
+        security: [{ BearerAuth: [] }],
+        responses: { '200': { description: 'Commission rules' } },
+      },
+    },
+    '/admin/settlements': {
+      get: {
+        tags: ['Super Admin — Orders, Commissions & Settlements'],
+        summary: 'List platform settlements in integer minor units',
+        security: [{ BearerAuth: [] }],
+        responses: { '200': { description: 'Settlement batches' } },
+      },
+    },
+    '/admin/reports/analytics': {
+      get: {
+        tags: ['Super Admin — Reports, Permissions & Audit'],
+        summary: 'Live analytics by platform, city, restaurant, API usage, and pending settlements',
+        security: [{ BearerAuth: [] }],
+        responses: { '200': { description: 'Analytics payload' } },
+      },
+    },
+    '/admin/reports/export.csv': {
+      get: {
+        tags: ['Super Admin — Reports, Permissions & Audit'],
+        summary: 'Export orders or API usage reports as CSV',
+        security: [{ BearerAuth: [] }],
+        responses: { '200': { description: 'CSV download' } },
+      },
+    },
+    '/marketplace/resolve-location': {
+      post: {
+        tags: ['Customer — Universal Marketplace Discovery & Ordering'],
+        summary: 'Resolve customer GPS/PIN/City and validate strict delivery serviceability',
+        responses: { '200': { description: 'Serviceability & eligible platforms' } },
+      },
+    },
+    '/marketplace/discover': {
+      get: {
+        tags: ['Customer — Universal Marketplace Discovery & Ordering'],
+        summary: 'Unified restaurant & food discovery across all eligible connected platforms',
+        responses: { '200': { description: 'Paginated serviceable restaurants' } },
+      },
+    },
+    '/marketplace/items/{foodItemId}/compare': {
+      get: {
+        tags: ['Customer — Universal Marketplace Discovery & Ordering'],
+        summary: 'Multi-platform price comparison with complete fee breakdown and referral disclaimers',
+        responses: { '200': { description: 'Platform offers comparison' } },
+      },
+    },
+    '/marketplace/orders': {
+      post: {
+        tags: ['Customer — Universal Marketplace Discovery & Ordering'],
+        summary: 'Universal Order Router (Models A–E) with Idempotency-Key & post-payment recovery',
+        security: [{ BearerAuth: [] }],
+        responses: { '201': { description: 'Order placed or referral link issued' } },
+      },
+    },
+    '/marketplace/orders/{orderId}/tracking': {
+      get: {
+        tags: ['Customer — Universal Marketplace Discovery & Ordering'],
+        summary: 'Honest universal delivery tracking across Khana Khajana, Restaurant, and External delivery owners',
+        security: [{ BearerAuth: [] }],
+        responses: { '200': { description: 'Delivery tracking status & timeline' } },
+      },
+    },
+  },
+};
+
+openapiRouter.get('/openapi.json', (_req, res) => {
+  res.json(OPENAPI_SPEC);
+});
+
+openapiRouter.get('/docs', (_req, res) => {
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  res.send(`<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Khana Khajana — OpenAPI / Swagger Docs</title>
+  <link rel="stylesheet" href="https://unpkg.com/swagger-ui-dist@5/swagger-ui.css" />
+  <style>body{margin:0;background:#FBF8F1;font-family:Inter,system-ui,sans-serif}.topbar-kk{background:#502B57;color:#fff;padding:14px 24px;display:flex;justify-content:space-between;align-items:center}a{color:#F4B54B;font-weight:700}</style>
+</head>
+<body>
+  <div class="topbar-kk">
+    <strong>Khana Khajana Universal Platform Integration API (OpenAPI 3.0.3)</strong>
+    <a href="/api/openapi.json" target="_blank">Download OpenAPI JSON</a>
+  </div>
+  <div id="swagger-ui"></div>
+  <script src="https://unpkg.com/swagger-ui-dist@5/swagger-ui-bundle.js"></script>
+  <script>
+    window.onload = function() {
+      if (window.SwaggerUIBundle) {
+        SwaggerUIBundle({ url: '/api/openapi.json', dom_id: '#swagger-ui' });
+      } else {
+        fetch('/api/openapi.json').then(r=>r.json()).then(spec=>{
+          document.getElementById('swagger-ui').innerHTML = '<pre style="padding:24px;overflow:auto">'+JSON.stringify(spec,null,2)+'</pre>';
+        });
+      }
+    };
+  </script>
+</body>
+</html>`);
+});

@@ -1,0 +1,257 @@
+import { Ionicons } from '@expo/vector-icons';
+import { useRouter } from 'expo-router';
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  Alert,
+  Pressable,
+  RefreshControl,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { apiRequest } from '../src/api';
+import { PrimaryButton, StatusBadge } from '../src/components/Ui';
+import { formatINR } from '../src/i18n';
+import { colors, radius } from '../src/theme';
+
+/**
+ * D06–D16: Khana Khajana Rider App (Availability, Job Offers, Pickup & Delivery OTP Proof, Earnings)
+ */
+export default function RiderAppScreen() {
+  const router = useRouter();
+  const [rider, setRider] = useState<any>(null);
+  const [offers, setOffers] = useState<any[]>([]);
+  const [activeJob, setActiveJob] = useState<any>(null);
+  const [pickupCode, setPickupCode] = useState('');
+  const [deliveryOtp, setDeliveryOtp] = useState('');
+  const [loading, setLoading] = useState(false);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [me, off, job] = await Promise.all([
+        apiRequest<any>('/rider/me', { asDemoUser: 'u_rider_1' }),
+        apiRequest<any[]>('/rider/offers', { asDemoUser: 'u_rider_1' }),
+        apiRequest<any>('/rider/jobs/active', { asDemoUser: 'u_rider_1' }),
+      ]);
+      setRider(me);
+      setOffers(off);
+      setActiveJob(job);
+      if (job?.pickupCode && !pickupCode) setPickupCode(job.pickupCode);
+      if (job?.deliveryOtp && !deliveryOtp) setDeliveryOtp(job.deliveryOtp);
+    } catch (e: any) {
+      Alert.alert('Rider error', e.message);
+    } finally {
+      setLoading(false);
+    }
+  }, [pickupCode, deliveryOtp]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  const toggleOnline = async () => {
+    if (!rider) return;
+    try {
+      await apiRequest('/rider/availability', {
+        method: 'POST',
+        asDemoUser: 'u_rider_1',
+        body: { online: !rider.online },
+      });
+      load();
+    } catch (e: any) {
+      Alert.alert('Cannot change status', e.message);
+    }
+  };
+
+  const acceptOffer = async (offerId: string) => {
+    try {
+      await apiRequest(`/rider/offers/${offerId}/accept`, { method: 'POST', asDemoUser: 'u_rider_1' });
+      load();
+    } catch (e: any) {
+      Alert.alert('Offer error', e.message);
+    }
+  };
+
+  const verifyPickup = async () => {
+    if (!activeJob) return;
+    try {
+      await apiRequest(`/rider/jobs/${activeJob.id}/verify-pickup`, {
+        method: 'POST',
+        asDemoUser: 'u_rider_1',
+        body: { pickupCode },
+      });
+      load();
+    } catch (e: any) {
+      Alert.alert('Pickup verification failed', e.message);
+    }
+  };
+
+  const completeDrop = async () => {
+    if (!activeJob) return;
+    try {
+      await apiRequest(`/rider/jobs/${activeJob.id}/complete`, {
+        method: 'POST',
+        asDemoUser: 'u_rider_1',
+        body: {
+          otp: deliveryOtp,
+          cashCollectedMinor: activeJob.paymentMethod === 'COD' ? activeJob.totalMinor : 0,
+        },
+      });
+      setPickupCode('');
+      setDeliveryOtp('');
+      Alert.alert('Delivery completed!', 'Earnings & ledger updated.');
+      load();
+    } catch (e: any) {
+      Alert.alert('Completion failed', e.message);
+    }
+  };
+
+  return (
+    <SafeAreaView style={s.safe}>
+      <View style={s.head}>
+        <Pressable onPress={() => router.back()} style={s.back}>
+          <Ionicons name="arrow-back" size={24} color={colors.ink} />
+        </Pressable>
+        <View style={{ flex: 1 }}>
+          <Text style={s.title}>Rider App</Text>
+          <Text style={s.sub}>{rider?.name ?? 'Delivery Partner'} · {rider?.vehicle}</Text>
+        </View>
+        {rider && (
+          <Pressable onPress={toggleOnline}>
+            <StatusBadge
+              label={rider.online ? 'ONLINE' : 'OFFLINE'}
+              tone={rider.online ? 'success' : 'neutral'}
+            />
+          </Pressable>
+        )}
+      </View>
+
+      <ScrollView
+        contentContainerStyle={s.body}
+        refreshControl={<RefreshControl refreshing={loading} onRefresh={load} tintColor={colors.primary} />}
+      >
+        {/* Earnings & Cash Liability Summary */}
+        {rider && (
+          <View style={s.kpiRow}>
+            <View style={s.kpiCard}>
+              <Text style={s.kpiLabel}>Earnings</Text>
+              <Text style={s.kpiVal}>{formatINR(rider.earningsMinor)}</Text>
+            </View>
+            <View style={s.kpiCard}>
+              <Text style={s.kpiLabel}>COD Cash Due</Text>
+              <Text style={s.kpiVal}>{formatINR(rider.cashCollectedMinor)}</Text>
+            </View>
+            <View style={s.kpiCard}>
+              <Text style={s.kpiLabel}>Trips</Text>
+              <Text style={s.kpiVal}>{rider.completedDeliveries}</Text>
+            </View>
+          </View>
+        )}
+
+        {/* Active Delivery Job */}
+        {activeJob && (
+          <View style={s.card}>
+            <View style={s.row}>
+              <Text style={s.cardTitle}>Active Job · {activeJob.publicRef}</Text>
+              <StatusBadge label={activeJob.deliveryState} tone="primary" />
+            </View>
+            <Text style={s.sub}>Pickup: {activeJob.outletName}</Text>
+            <Text style={s.sub}>Drop: {activeJob.addressSnapshot?.line1 ?? 'Customer address'}</Text>
+            <Text style={s.sub}>
+              Order state: {activeJob.orderState} · Payment: {activeJob.paymentMethod}
+              {activeJob.paymentMethod === 'COD' ? ` (Collect ${formatINR(activeJob.totalMinor)})` : ' (Prepaid)'}
+            </Text>
+
+            {activeJob.deliveryState !== 'PICKED_UP' && activeJob.deliveryState !== 'AT_DROPOFF' ? (
+              <View style={{ marginTop: 14 }}>
+                <Text style={s.label}>Restaurant Pickup Code</Text>
+                <TextInput value={pickupCode} onChangeText={setPickupCode} style={s.input} />
+                <View style={{ marginTop: 10 }}>
+                  <PrimaryButton label="Verify Pickup & Start Transit" onPress={verifyPickup} />
+                </View>
+              </View>
+            ) : (
+              <View style={{ marginTop: 14 }}>
+                <Text style={s.label}>Customer 6-digit Delivery OTP</Text>
+                <TextInput value={deliveryOtp} onChangeText={setDeliveryOtp} style={s.input} maxLength={6} />
+                <View style={{ marginTop: 10 }}>
+                  <PrimaryButton label="Verify OTP & Complete Delivery" onPress={completeDrop} />
+                </View>
+              </View>
+            )}
+          </View>
+        )}
+
+        {/* Available Offers */}
+        <Text style={s.section}>Available delivery offers ({offers.length})</Text>
+        {offers.length === 0 ? (
+          <Text style={s.empty}>
+            No open delivery offers. Accept an order in Partner Portal to dispatch an offer here.
+          </Text>
+        ) : (
+          offers.map((off) => (
+            <View key={off.id} style={s.card}>
+              <View style={s.row}>
+                <Text style={s.cardTitle}>{off.outletName}</Text>
+                <StatusBadge label={`Est. ${formatINR(off.payoutMinor)}`} tone="success" />
+              </View>
+              <Text style={s.sub}>
+                Order {off.publicRef} · {off.distanceKm} km · Drop zone: {off.dropArea}
+              </Text>
+              <View style={{ marginTop: 12 }}>
+                <PrimaryButton label="Accept delivery offer" onPress={() => acceptOffer(off.id)} />
+              </View>
+            </View>
+          ))
+        )}
+      </ScrollView>
+    </SafeAreaView>
+  );
+}
+
+const s = StyleSheet.create({
+  safe: { flex: 1, backgroundColor: colors.canvas },
+  head: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 16 },
+  back: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
+  title: { fontSize: 22, fontWeight: '800', color: colors.ink },
+  sub: { fontSize: 12, color: colors.inkSecondary, marginTop: 3 },
+  body: { padding: 16, gap: 14, paddingBottom: 40 },
+  kpiRow: { flexDirection: 'row', gap: 10 },
+  kpiCard: {
+    flex: 1,
+    backgroundColor: colors.surface,
+    borderRadius: radius.md,
+    padding: 12,
+    borderWidth: 1,
+    borderColor: colors.line,
+  },
+  kpiLabel: { fontSize: 11, fontWeight: '700', color: colors.inkSecondary },
+  kpiVal: { fontSize: 17, fontWeight: '800', color: colors.primary, marginTop: 4 },
+  card: {
+    backgroundColor: colors.surface,
+    borderRadius: radius.lg,
+    padding: 16,
+    borderWidth: 1,
+    borderColor: colors.line,
+  },
+  row: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
+  cardTitle: { fontSize: 16, fontWeight: '800', color: colors.ink, flex: 1 },
+  label: { fontSize: 12, fontWeight: '800', color: colors.ink },
+  input: {
+    marginTop: 6,
+    minHeight: 44,
+    backgroundColor: colors.canvas,
+    borderRadius: radius.sm,
+    borderWidth: 1,
+    borderColor: colors.line,
+    paddingHorizontal: 12,
+    color: colors.ink,
+    fontWeight: '700',
+  },
+  section: { fontSize: 17, fontWeight: '800', color: colors.ink },
+  empty: { color: colors.inkSecondary, fontSize: 13 },
+});
