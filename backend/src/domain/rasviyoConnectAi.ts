@@ -1,5 +1,96 @@
 import crypto from 'node:crypto';
 import type { FieldMappingRule } from '../types/platform.js';
+import { redactSecrets } from './secrets.js';
+
+export interface AiProviderStatus {
+  configured: boolean;
+  providerMode: 'ENV_LLM' | 'DETERMINISTIC_FALLBACK';
+  model: string | null;
+  urlHost: string | null;
+  note: string;
+}
+
+/**
+ * Reads server-side AI configuration strictly from backend/.env (AI_API_URL, AI_API_KEY, AI_MODEL).
+ * NEVER exposes AI_API_KEY to frontend, mobile apps, or logs.
+ */
+export function getAiProviderStatus(): AiProviderStatus {
+  const apiUrl = (process.env.AI_API_URL || '').trim();
+  const apiKey = (process.env.AI_API_KEY || '').trim();
+  const model = (process.env.AI_MODEL || '').trim();
+
+  let urlHost: string | null = null;
+  if (apiUrl) {
+    try {
+      urlHost = new URL(apiUrl).host;
+    } catch {
+      urlHost = null;
+    }
+  }
+
+  const configured = Boolean(apiUrl && apiKey && model && !apiKey.startsWith('replace_with_'));
+  return {
+    configured,
+    providerMode: configured ? 'ENV_LLM' : 'DETERMINISTIC_FALLBACK',
+    model: model || null,
+    urlHost,
+    note: configured
+      ? `Active server-side LLM (${model} via ${urlHost})`
+      : 'Running deterministic AI onboarding analyzer. Set AI_API_URL, AI_API_KEY, and AI_MODEL in backend/.env to enable live LLM augmentation.',
+  };
+}
+
+/**
+ * Calls any OpenAI-compatible Chat Completions endpoint configured via backend/.env
+ * (supports OpenAI, xAI/Grok, OpenRouter, Ollama, Azure OpenAI).
+ */
+async function callConfiguredAiJson<T>(systemPrompt: string, userPrompt: string): Promise<{ data: T | null; usedLlm: boolean; model: string | null; error?: string }> {
+  const status = getAiProviderStatus();
+  if (!status.configured) {
+    return { data: null, usedLlm: false, model: null };
+  }
+
+  const apiUrl = process.env.AI_API_URL!.trim();
+  const apiKey = process.env.AI_API_KEY!.trim();
+  const model = process.env.AI_MODEL!.trim();
+
+  try {
+    const resp = await fetch(apiUrl, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        model,
+        temperature: 0.1,
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: redactSecrets(userPrompt) },
+        ],
+      }),
+      signal: AbortSignal.timeout(15000),
+    });
+
+    if (!resp.ok) {
+      return { data: null, usedLlm: false, model, error: `LLM HTTP ${resp.status}` };
+    }
+
+    const body = (await resp.json()) as {
+      choices?: { message?: { content?: string } }[];
+    };
+    const rawContent = body.choices?.[0]?.message?.content?.trim() ?? '';
+    if (!rawContent) return { data: null, usedLlm: false, model };
+
+    // Extract JSON block if wrapped in markdown fences
+    const fenced = rawContent.match(/```(?:json)?\s*([\s\S]*?)```/i);
+    const candidate = fenced ? fenced[1].trim() : rawContent;
+    const parsed = JSON.parse(candidate) as T;
+    return { data: parsed, usedLlm: true, model };
+  } catch (err) {
+    return { data: null, usedLlm: false, model, error: (err as Error).message };
+  }
+}
 
 export interface AiDocAnalysisInput {
   websiteUrl: string;
@@ -7,12 +98,15 @@ export interface AiDocAnalysisInput {
   openApiSpec?: Record<string, unknown> | string;
   sampleEndpoints?: string[];
   authDescription?: string;
+  detectedTechnology?: string;
 }
 
 export interface AiDocAnalysisResult {
   sessionId: string;
   merchantName: string;
   websiteUrl: string;
+  aiProvider: 'ENV_LLM' | 'DETERMINISTIC_FALLBACK';
+  aiModel: string | null;
   inferredAuthMethod: 'HMAC_SIGNED' | 'OAUTH2_CLIENT_CREDENTIALS' | 'BEARER_TOKEN' | 'API_KEY';
   recommendedEndpoints: {
     health?: string;
@@ -29,6 +123,7 @@ export interface AiDocAnalysisResult {
   readinessScore: number; // 0..100
   authorizationReminder: string;
   recommendedNextSteps: string[];
+  aiSummary?: string;
   analyzedAt: string;
 }
 
@@ -42,6 +137,8 @@ export interface AiFieldMappingSuggestion {
 
 export interface AiErrorDiagnosisResult {
   sessionId: string;
+  aiProvider: 'ENV_LLM' | 'DETERMINISTIC_FALLBACK';
+  aiModel: string | null;
   category:
     | 'AUTHENTICATION'
     | 'DISCOVERY_MISSING'
@@ -60,6 +157,31 @@ export interface AiErrorDiagnosisResult {
   diagnosedAt: string;
 }
 
+export interface AiAdapterGenerationInput {
+  websiteUrl: string;
+  merchantName: string;
+  targetRuntime: 'node-express' | 'nextjs' | 'laravel';
+  inferredAuthMethod?: 'HMAC_SIGNED' | 'OAUTH2_CLIENT_CREDENTIALS' | 'BEARER_TOKEN' | 'API_KEY';
+  endpoints?: AiDocAnalysisResult['recommendedEndpoints'];
+  fieldMappings?: AiFieldMappingSuggestion[];
+  isOwnInfrastructure?: boolean;
+}
+
+export interface AiAdapterGenerationResult {
+  sessionId: string;
+  merchantName: string;
+  websiteUrl: string;
+  targetRuntime: 'node-express' | 'nextjs' | 'laravel';
+  aiProvider: 'ENV_LLM' | 'DETERMINISTIC_FALLBACK';
+  aiModel: string | null;
+  fileName: string;
+  language: 'typescript' | 'php';
+  adapterCode: string;
+  deploymentNotes: string[];
+  reviewRequiredNotice: string;
+  generatedAt: string;
+}
+
 function parseSpecPaths(spec?: Record<string, unknown> | string, sampleEndpoints?: string[]): string[] {
   const found: string[] = [...(sampleEndpoints ?? [])];
   if (!spec) return found;
@@ -68,8 +190,7 @@ function parseSpecPaths(spec?: Record<string, unknown> | string, sampleEndpoints
     try {
       obj = JSON.parse(spec) as Record<string, unknown>;
     } catch {
-      // Extract URL-like paths from plain-text documentation
-      const matches = spec.match(/\/[a-zA-Z0-9_\-/{}.]+/g) ?? [];
+      const matches = spec.match(/(?:(?:GET|POST|PUT|PATCH|DELETE)\s+)?\/[a-zA-Z0-9_\-/{}.]+/g) ?? [];
       found.push(...matches);
     }
   } else {
@@ -90,11 +211,10 @@ function parseSpecPaths(spec?: Record<string, unknown> | string, sampleEndpoints
 }
 
 /**
- * AI-Assisted Integration Configuration Analyzer (Requirement 36).
- * Inspects authorized OpenAPI/API documentation, infers endpoints & auth, and
- * honestly identifies every missing capability required for live ordering.
+ * AI-Assisted Integration Configuration Analyzer (Requirements 25, 26).
+ * Uses backend/.env AI_API_URL + AI_API_KEY + AI_MODEL when configured, with deterministic fallback.
  */
-export function analyzeAuthorizedApiDocs(input: AiDocAnalysisInput): AiDocAnalysisResult {
+export async function analyzeAuthorizedApiDocs(input: AiDocAnalysisInput): Promise<AiDocAnalysisResult> {
   const paths = parseSpecPaths(input.openApiSpec, input.sampleEndpoints);
   const authText = `${input.authDescription ?? ''} ${typeof input.openApiSpec === 'string' ? input.openApiSpec : JSON.stringify(input.openApiSpec ?? {})}`.toLowerCase();
 
@@ -131,13 +251,13 @@ export function analyzeAuthorizedApiDocs(input: AiDocAnalysisInput): AiDocAnalys
   if (recommendedEndpoints.restaurants) detectedCapabilities.push('RESTAURANT_SYNC');
   else missingCapabilities.push({ capability: 'RESTAURANT_SYNC', impact: 'Cannot fetch restaurant name, branches, hours, or PIN serviceability.', remediation: 'Expose GET /api/rasviyo-connect/catalog or install @rasviyo/connect-sdk.' });
 
-  if (recommendedEndpoints.menu) detectedCapabilities.push('MENU_SYNC', 'PRICE_SYNC', 'AVAILABILITY_SYNC');
-  else missingCapabilities.push({ capability: 'MENU_SYNC', impact: 'Food items, prices, variants, add-ons, and stock cannot sync into Rasviyo.', remediation: 'Provide an authorized menu/catalog endpoint returning item IDs, prices, and stock.' });
+  if (recommendedEndpoints.menu) detectedCapabilities.push('AUTHORIZED_CATALOG_API', 'MENU_SYNC', 'PRICE_SYNC', 'AVAILABILITY_SYNC');
+  else missingCapabilities.push({ capability: 'AUTHORIZED_CATALOG_API', impact: 'Food items, prices, variants, add-ons, and stock cannot sync into Rasviyo.', remediation: 'Provide an authorized menu/catalog endpoint returning item IDs, prices, and stock.' });
 
   if (recommendedEndpoints.quote) detectedCapabilities.push('LIVE_QUOTE_VERIFICATION');
   else missingCapabilities.push({ capability: 'LIVE_QUOTE_VERIFICATION', impact: 'Cannot verify real-time price & stock before charging customer.', remediation: 'Add POST /quote endpoint or install @rasviyo/connect-sdk for authoritative pre-order checks.' });
 
-  if (recommendedEndpoints.orderCreate) detectedCapabilities.push('ORDER_PLACEMENT');
+  if (recommendedEndpoints.orderCreate) detectedCapabilities.push('IDEMPOTENT_ORDER_API', 'ORDER_PLACEMENT');
   else missingCapabilities.push({ capability: 'ORDER_PLACEMENT', impact: 'Customers cannot place orders inside Rasviyo directly into restaurant POS/Kitchen TV.', remediation: 'Expose an authenticated, idempotent POST /orders endpoint wired to restaurant POS/KDS.' });
 
   if (recommendedEndpoints.orderStatus) detectedCapabilities.push('ORDER_STATUS_SYNC');
@@ -149,9 +269,7 @@ export function analyzeAuthorizedApiDocs(input: AiDocAnalysisInput): AiDocAnalys
   const totalChecks = 6;
   const passedChecks = totalChecks - missingCapabilities.length;
   const readinessScore = Math.round((passedChecks / totalChecks) * 100);
-  const directOrderingReady = Boolean(
-    recommendedEndpoints.menu && recommendedEndpoints.orderCreate && recommendedEndpoints.quote
-  );
+  const directOrderingReady = Boolean(recommendedEndpoints.menu && recommendedEndpoints.orderCreate && recommendedEndpoints.quote);
 
   const recommendedNextSteps: string[] = [];
   if (missingCapabilities.length > 0) {
@@ -159,23 +277,50 @@ export function analyzeAuthorizedApiDocs(input: AiDocAnalysisInput): AiDocAnalys
       'Fastest zero-config option: Install @rasviyo/connect-sdk (Node.js/Next.js) or RasviyoConnectController.php (Laravel) to expose /.well-known/rasviyo-connect.json.'
     );
   }
-  recommendedNextSteps.push(
-    'Obtain explicit merchant API credentials / authorization grant before enabling live sync or ordering.'
-  );
+  recommendedNextSteps.push('For third-party APIs, obtain provider-issued API credentials (never fabricate random third-party credentials).');
   if (directOrderingReady) {
-    recommendedNextSteps.push(
-      'Use the AI Field Mapping generator with a sample menu JSON to verify field transforms, then run Test Integration before Publish.'
-    );
+    recommendedNextSteps.push('Generate a reviewable integration adapter, verify field mappings, and run Test Connection before Activate.');
   } else {
-    recommendedNextSteps.push(
-      'Resolve the missing capabilities listed above before publishing for direct in-app ordering.'
-    );
+    recommendedNextSteps.push('Resolve the missing capabilities listed above before activating direct in-app ordering.');
+  }
+
+  // Optional .env LLM enhancement
+  const llm = await callConfiguredAiJson<{
+    recommendedEndpoints?: Partial<AiDocAnalysisResult['recommendedEndpoints']>;
+    aiSummary?: string;
+    extraSteps?: string[];
+  }>(
+    'You are a senior food-delivery API integration architect for Rasviyo Connect. Respond ONLY with valid JSON: {"recommendedEndpoints":{"health":"","restaurants":"","menu":"","quote":"","orderCreate":"","orderStatus":"","orderCancel":""},"aiSummary":"","extraSteps":[""]}. Never invent credentials or unauthorized scraping.',
+    JSON.stringify({
+      merchantName: input.merchantName,
+      websiteUrl: input.websiteUrl,
+      detectedTechnology: input.detectedTechnology,
+      extractedPaths: paths.slice(0, 60),
+      authDescription: input.authDescription ?? '',
+    })
+  );
+
+  if (llm.usedLlm && llm.data) {
+    if (llm.data.recommendedEndpoints) {
+      for (const [k, v] of Object.entries(llm.data.recommendedEndpoints)) {
+        if (v && !recommendedEndpoints[k as keyof typeof recommendedEndpoints]) {
+          recommendedEndpoints[k as keyof typeof recommendedEndpoints] = v;
+        }
+      }
+    }
+    if (Array.isArray(llm.data.extraSteps)) {
+      for (const step of llm.data.extraSteps.slice(0, 3)) {
+        if (step && !recommendedNextSteps.includes(step)) recommendedNextSteps.push(step);
+      }
+    }
   }
 
   return {
     sessionId: `ai_doc_${crypto.randomBytes(4).toString('hex')}`,
     merchantName: input.merchantName,
     websiteUrl: input.websiteUrl,
+    aiProvider: llm.usedLlm ? 'ENV_LLM' : 'DETERMINISTIC_FALLBACK',
+    aiModel: llm.model,
     inferredAuthMethod,
     recommendedEndpoints,
     detectedCapabilities,
@@ -183,8 +328,9 @@ export function analyzeAuthorizedApiDocs(input: AiDocAnalysisInput): AiDocAnalys
     directOrderingReady,
     readinessScore,
     authorizationReminder:
-      'A public website URL never grants permission or technical access to create orders. Explicit merchant authorization and encrypted service credentials are required.',
+      'A public website URL never grants permission or technical access to create orders. Explicit merchant authorization and verified credentials are required.',
     recommendedNextSteps,
+    aiSummary: llm.data?.aiSummary,
     analyzedAt: new Date().toISOString(),
   };
 }
@@ -213,11 +359,11 @@ const CANONICAL_RULES: {
   { entityTypes: ['MENU_ITEM', 'RESTAURANT', 'BRANCH'], targetField: 'name', patterns: [/(^|\.)(name|title|dish_?name|item_?name|restaurant_?name|branch_?name)$/i], reason: 'Matches display title/name' },
   { entityTypes: ['MENU_ITEM'], targetField: 'description', patterns: [/(^|\.)(desc|description|short_?desc|details)$/i], reason: 'Matches item description' },
   { entityTypes: ['MENU_ITEM'], targetField: 'categoryName', patterns: [/(^|\.)(category|category_?name|section|group_?name)$/i], reason: 'Matches menu category' },
-  { entityTypes: ['MENU_ITEM'], targetField: 'imageUrl', patterns: [/(^|\.)(image|img|image_?url|photo|thumbnail|media_?url)$/i], reason: 'Matches dish image URL' },
-  { entityTypes: ['MENU_ITEM'], targetField: 'basePriceMinor', patterns: [/(^|\.)(mrp|base_?price|original_?price|list_?price|price)$/i], transform: 'MINOR_UNITS_X100', reason: 'Matches item price (auto-converts rupees to minor paise when float/small number)' },
+  { entityTypes: ['MENU_ITEM'], targetField: 'imageUrl', patterns: [/(^|\.)(image|img|image_?url|img_?url|photo|thumbnail|media_?url)$/i], reason: 'Matches dish image URL' },
+  { entityTypes: ['MENU_ITEM'], targetField: 'basePriceMinor', patterns: [/(^|\.)(mrp|base_?price|original_?price|list_?price|price)$/i], transform: 'MINOR_UNITS_X100', reason: 'Matches item price (auto-converts rupees to minor paise)' },
   { entityTypes: ['MENU_ITEM'], targetField: 'discountedPriceMinor', patterns: [/(^|\.)(sale_?price|offer_?price|discounted_?price|selling_?price|final_?price)$/i], transform: 'MINOR_UNITS_X100', reason: 'Matches active selling/discounted price' },
   { entityTypes: ['MENU_ITEM'], targetField: 'available', patterns: [/(^|\.)(available|is_?available|in_?stock|active|enabled)$/i], transform: 'DIRECT', reason: 'Matches availability flag' },
-  { entityTypes: ['MENU_ITEM'], targetField: 'stockCount', patterns: [/(^|\.)(stock|stock_?count|qty|quantity|inventory)$/i], reason: 'Matches live inventory count' },
+  { entityTypes: ['MENU_ITEM'], targetField: 'stockCount', patterns: [/(^|\.)(stock|stock_?count|qty|stock_?qty|quantity|inventory)$/i], reason: 'Matches live inventory count' },
   { entityTypes: ['MENU_ITEM'], targetField: 'dietLabel', patterns: [/(^|\.)(diet|diet_?label|food_?type|veg_?type|is_?veg)$/i], transform: 'DIET_ENUM', reason: 'Matches dietary classification (VEG/NON_VEG/EGG)' },
   { entityTypes: ['MENU_ITEM'], targetField: 'variants', patterns: [/(^|\.)(variants|sizes|portions|options)$/i], reason: 'Matches dish variants list' },
   { entityTypes: ['MENU_ITEM'], targetField: 'addons', patterns: [/(^|\.)(addons|add_?ons|extras|toppings|modifiers)$/i], reason: 'Matches dish add-ons/modifiers list' },
@@ -228,12 +374,20 @@ const CANONICAL_RULES: {
 ];
 
 /**
- * AI-Assisted API Field Mapping Generator (Requirement 37).
+ * AI-Assisted API Field Mapping Generator (Requirement 26).
  */
-export function suggestFieldMappings(params: {
+export async function suggestFieldMappings(params: {
   entityType: 'MENU_ITEM' | 'RESTAURANT' | 'BRANCH' | 'ORDER';
   samplePayload: Record<string, unknown>;
-}): { sessionId: string; entityType: string; suggestions: AiFieldMappingSuggestion[]; unmappedSourceFields: string[]; generatedAt: string } {
+}): Promise<{
+  sessionId: string;
+  aiProvider: 'ENV_LLM' | 'DETERMINISTIC_FALLBACK';
+  aiModel: string | null;
+  entityType: string;
+  suggestions: AiFieldMappingSuggestion[];
+  unmappedSourceFields: string[];
+  generatedAt: string;
+}> {
   const flat = flattenObjectKeys(params.samplePayload);
   const suggestions: AiFieldMappingSuggestion[] = [];
   const usedTargets = new Set<string>();
@@ -262,8 +416,32 @@ export function suggestFieldMappings(params: {
     }
   }
 
+  const unmapped = flat.filter((f) => !mappedPaths.has(f.path)).map((f) => f.path);
+  let usedLlm = false;
+  let aiModel: string | null = null;
+
+  if (unmapped.length > 0) {
+    const llm = await callConfiguredAiJson<{ additionalSuggestions?: AiFieldMappingSuggestion[] }>(
+      'Map remaining restaurant JSON fields to Rasviyo canonical schema. Return JSON: {"additionalSuggestions":[{"sourceField":"","targetField":"","transform":"DIRECT","confidence":0.85,"reason":""}]}.',
+      JSON.stringify({ entityType: params.entityType, unmappedFields: unmapped, samplePayload: params.samplePayload })
+    );
+    usedLlm = llm.usedLlm;
+    aiModel = llm.model;
+    if (llm.usedLlm && Array.isArray(llm.data?.additionalSuggestions)) {
+      for (const s of llm.data.additionalSuggestions) {
+        if (s.sourceField && s.targetField && !usedTargets.has(s.targetField)) {
+          suggestions.push(s);
+          usedTargets.add(s.targetField);
+          mappedPaths.add(s.sourceField);
+        }
+      }
+    }
+  }
+
   return {
     sessionId: `ai_map_${crypto.randomBytes(4).toString('hex')}`,
+    aiProvider: usedLlm ? 'ENV_LLM' : 'DETERMINISTIC_FALLBACK',
+    aiModel,
     entityType: params.entityType,
     suggestions,
     unmappedSourceFields: flat.filter((f) => !mappedPaths.has(f.path)).map((f) => f.path),
@@ -272,15 +450,184 @@ export function suggestFieldMappings(params: {
 }
 
 /**
- * AI-Assisted Synchronization & Order Error Diagnosis (Requirement 38).
+ * AI-Assisted Platform-Specific Integration Adapter Generator (Requirements 27, 28, 29).
+ * Generates a reviewable adapter for Node/Express, Next.js App Router, or Laravel PHP.
+ * Never modifies external websites without authorized deployment access.
  */
-export function diagnoseIntegrationError(params: {
+export async function generateIntegrationAdapter(input: AiAdapterGenerationInput): Promise<AiAdapterGenerationResult> {
+  const safeSlug = input.merchantName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'restaurant';
+  const ep = input.endpoints ?? {};
+  const catalogPath = ep.menu || '/api/v1/menu';
+  const quotePath = ep.quote || '/api/v1/quote';
+  const ordersPath = ep.orderCreate || '/api/v1/orders';
+  const statusPath = ep.orderStatus || '/api/v1/orders/{externalOrderId}';
+  const cancelPath = ep.orderCancel || '/api/v1/orders/{externalOrderId}/cancel';
+
+  const fileName =
+    input.targetRuntime === 'laravel'
+      ? `Rasviyo${safeSlug.replace(/(^|-)(\w)/g, (_, _a, c: string) => c.toUpperCase())}Controller.php`
+      : input.targetRuntime === 'nextjs'
+        ? `app/api/rasviyo-connect/[...slug]/route.ts`
+        : `src/rasviyoConnectAdapter.${safeSlug}.ts`;
+
+  let templateCode = '';
+  if (input.targetRuntime === 'laravel') {
+    templateCode = `<?php
+// Generated by Rasviyo Connect AI Adapter Generator for ${input.merchantName}
+// REVIEW & TEST BEFORE DEPLOYMENT. Never deploy without explicit restaurant authorization.
+namespace App\\Http\\Controllers\\RasviyoConnect;
+
+use Illuminate\\Http\\Request;
+use Illuminate\\Support\\Facades\\Http;
+
+class RasviyoAdapterController extends RasviyoConnectController
+{
+    protected string $merchantName = '${input.merchantName.replace(/'/g, "\\'")}';
+    protected string $upstreamBase = '${input.websiteUrl.replace(/'/g, "\\'")}';
+
+    protected function fetchCatalog(?string $tenantId): array
+    {
+        $resp = Http::withHeaders($this->providerAuthHeaders())
+            ->get($this->upstreamBase . '${catalogPath}', ['tenantId' => $tenantId]);
+        $resp->throw();
+        return $this->normalizeCatalog($resp->json());
+    }
+
+    protected function fetchQuote(array $payload): array
+    {
+        $resp = Http::withHeaders($this->providerAuthHeaders())
+            ->post($this->upstreamBase . '${quotePath}', $payload);
+        $resp->throw();
+        return $resp->json();
+    }
+
+    protected function submitOrder(array $payload, string $idempotencyKey): array
+    {
+        $resp = Http::withHeaders(array_merge($this->providerAuthHeaders(), ['Idempotency-Key' => $idempotencyKey]))
+            ->post($this->upstreamBase . '${ordersPath}', $payload);
+        $resp->throw();
+        return $resp->json();
+    }
+
+    protected function providerAuthHeaders(): array
+    {
+        // Load provider-issued credential strictly from server-side .env / Secrets Manager
+        return ['Authorization' => 'Bearer ' . env('PROVIDER_API_SECRET')];
+    }
+}
+`;
+  } else {
+    const isNext = input.targetRuntime === 'nextjs';
+    templateCode = `// Generated by Rasviyo Connect AI Adapter Generator for ${input.merchantName}
+// Target runtime: ${input.targetRuntime} | Auth: ${input.inferredAuthMethod ?? 'HMAC_SIGNED'}
+// REVIEW & TEST IN STAGING BEFORE DEPLOYMENT.
+import { createRasviyoConnectHandler } from '@rasviyo/connect-sdk';
+
+const UPSTREAM_BASE = '${input.websiteUrl}';
+const PROVIDER_CREDENTIAL = process.env.PROVIDER_API_SECRET || '';
+
+async function upstreamFetch<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(\`\${UPSTREAM_BASE}\${path}\`, {
+    ...init,
+    headers: {
+      'content-type': 'application/json',
+      ...(PROVIDER_CREDENTIAL ? { authorization: \`Bearer \${PROVIDER_CREDENTIAL}\` } : {}),
+      ...(init?.headers ?? {}),
+    },
+  });
+  if (!res.ok) throw new Error(\`Upstream \${path} failed with HTTP \${res.status}\`);
+  return (await res.json()) as T;
+}
+
+export const rasviyoConnect = createRasviyoConnectHandler({
+  merchantName: '${input.merchantName.replace(/'/g, "\\'")}',
+  websiteUrl: '${input.websiteUrl}',
+  platformType: '${input.targetRuntime}',
+  mode: 'SINGLE_TENANT',
+  // Credentials are established automatically via POST /api/rasviyo-connect/authorize (zero manual secret)
+  authorizationGrantCode: process.env.RASVIYO_PAIRING_GRANT_CODE,
+  getCatalog: async ({ tenantId }) => upstreamFetch('${catalogPath}' + (tenantId ? \`?tenantId=\${tenantId}\` : '')),
+  getQuote: async (req) => upstreamFetch('${quotePath}', { method: 'POST', body: JSON.stringify(req) }),
+  createOrder: async (req) =>
+    upstreamFetch('${ordersPath}', {
+      method: 'POST',
+      headers: { 'idempotency-key': req.idempotencyKey },
+      body: JSON.stringify(req),
+    }),
+  getOrderStatus: async (externalOrderId) =>
+    upstreamFetch('${statusPath}'.replace('{externalOrderId}', encodeURIComponent(externalOrderId))),
+  cancelOrder: async (externalOrderId, reason) =>
+    upstreamFetch('${cancelPath}'.replace('{externalOrderId}', encodeURIComponent(externalOrderId)), {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    }),
+});
+${
+  isNext
+    ? `
+// Next.js App Router exports (mount /.well-known/rasviyo-connect.json via rewrite or route)
+export const GET = rasviyoConnect.nextJsHandler;
+export const POST = rasviyoConnect.nextJsHandler;
+`
+    : `
+// Mount on Express / Node HTTP server:
+// app.use((req, res, next) => req.path.startsWith('/api/rasviyo-connect') || req.path === '/.well-known/rasviyo-connect.json' ? rasviyoConnect.nodeListener(req, res) : next());
+`
+}`;
+  }
+
+  const llm = await callConfiguredAiJson<{ adapterCode?: string; deploymentNotes?: string[] }>(
+    'Refine the Rasviyo Connect integration adapter code for developer review. Return JSON: {"adapterCode":"...","deploymentNotes":["..."]}. Never hardcode API secrets; always read secrets from process.env / server secret manager.',
+    JSON.stringify({
+      merchantName: input.merchantName,
+      targetRuntime: input.targetRuntime,
+      endpoints: input.endpoints,
+      fieldMappings: input.fieldMappings,
+      baselineTemplate: templateCode,
+    })
+  );
+
+  const finalCode = llm.usedLlm && llm.data?.adapterCode && llm.data.adapterCode.length > 100 ? llm.data.adapterCode : templateCode;
+  const deploymentNotes = [
+    ...(input.isOwnInfrastructure
+      ? [
+          'Approved Own-Infrastructure Workflow: Add @rasviyo/connect-sdk to this repository, mount /.well-known/rasviyo-connect.json, and deploy via your standard CI/CD pipeline.',
+        ]
+      : [
+          'External Website Policy: Do NOT modify external websites without authorized deployment access. Share this reviewed adapter with the merchant developer or deploy it as a standalone authorized bridge.',
+        ]),
+    'Store all provider-issued secrets in server-side secret storage (never frontend/mobile code).',
+    'Once deployed, click Detect Connector in Rasviyo Super Admin to auto-provision 256-bit AES-256-GCM credentials and run Test Connection.',
+    ...(llm.usedLlm && Array.isArray(llm.data?.deploymentNotes) ? llm.data.deploymentNotes.slice(0, 3) : []),
+  ];
+
+  return {
+    sessionId: `ai_adp_${crypto.randomBytes(4).toString('hex')}`,
+    merchantName: input.merchantName,
+    websiteUrl: input.websiteUrl,
+    targetRuntime: input.targetRuntime,
+    aiProvider: llm.usedLlm ? 'ENV_LLM' : 'DETERMINISTIC_FALLBACK',
+    aiModel: llm.model,
+    fileName,
+    language: input.targetRuntime === 'laravel' ? 'php' : 'typescript',
+    adapterCode: finalCode,
+    deploymentNotes,
+    reviewRequiredNotice:
+      'Generated adapter code requires developer review and staging verification before production deployment.',
+    generatedAt: new Date().toISOString(),
+  };
+}
+
+/**
+ * AI-Assisted Synchronization & Order Error Diagnosis.
+ */
+export async function diagnoseIntegrationError(params: {
   errorCode?: string;
   httpStatus?: number;
   message: string;
   endpoint?: string;
   websiteUrl?: string;
-}): AiErrorDiagnosisResult {
+}): Promise<AiErrorDiagnosisResult> {
   const text = `${params.errorCode ?? ''} ${params.message} ${params.endpoint ?? ''}`.toLowerCase();
   const status = params.httpStatus ?? 0;
 
@@ -293,11 +640,11 @@ export function diagnoseIntegrationError(params: {
   if (status === 401 || status === 403 || text.includes('unauthorized') || text.includes('token') || text.includes('auth')) {
     category = 'AUTHENTICATION';
     severity = 'HIGH';
-    rootCause = 'Restaurant API secret, Bearer token, or HMAC signing key is invalid, rotated, or expired.';
+    rootCause = 'Restaurant API secret, Bearer token, or HMAC signing key is invalid, rotated, or revoked.';
     safeToAutoRetry = false;
     recommendedActions = [
-      'Rotate or re-enter the merchant API secret in Super Admin → Rasviyo Connect → Re-authorize.',
-      'Confirm the restaurant server RASVIYO_CONNECT_SECRET matches the vaulted credential.',
+      'Rotate credentials in Super Admin → Rasviyo Connect → Rotate Keys (for compatible SDK sites) or update provider-issued credentials.',
+      'Confirm the connection has not been revoked.',
     ];
   } else if (text.includes('signature') || text.includes('replay') || text.includes('timestamp')) {
     category = 'WEBHOOK_SIGNATURE';
@@ -305,7 +652,7 @@ export function diagnoseIntegrationError(params: {
     rootCause = 'Webhook HMAC-SHA256 signature mismatch or server clock skew exceeded the 5-minute replay window.';
     safeToAutoRetry = false;
     recommendedActions = [
-      'Verify the webhook secret configured on the restaurant website matches the Rasviyo webhook secret.',
+      'Rotate credentials to re-synchronize the 256-bit webhook secret across both systems.',
       'Ensure NTP clock sync is enabled on the restaurant backend server.',
     ];
   } else if (text.includes('stale_price') || text.includes('price changed') || text.includes('price mismatch')) {
@@ -343,7 +690,7 @@ export function diagnoseIntegrationError(params: {
     safeToAutoRetry = false;
     recommendedActions = [
       'Install @rasviyo/connect-sdk or mount RasviyoConnectController on the restaurant website.',
-      'Or use AI-Assisted Onboarding with the restaurant’s authorized OpenAPI specification.',
+      'Or launch AI-Assisted Onboarding with the restaurant’s authorized OpenAPI specification.',
     ];
   } else if (text.includes('pin') || text.includes('serviceable') || text.includes('location')) {
     category = 'LOCATION_UNMAPPED';
@@ -369,13 +716,24 @@ export function diagnoseIntegrationError(params: {
     severity = 'HIGH';
     rootCause = 'Payload structure from the restaurant website does not match expected field mappings.';
     safeToAutoRetry = false;
-    recommendedActions = [
-      'Paste a fresh sample JSON response into AI Field Mapping to regenerate canonical transforms.',
-    ];
+    recommendedActions = ['Paste a fresh sample JSON response into AI Field Mapping to regenerate canonical transforms.'];
+  }
+
+  const llm = await callConfiguredAiJson<{ rootCause?: string; recommendedActions?: string[] }>(
+    'Diagnose this restaurant API integration error for Rasviyo Connect. Respond with JSON: {"rootCause":"","recommendedActions":[""]}.',
+    JSON.stringify(params)
+  );
+  if (llm.usedLlm && llm.data) {
+    if (llm.data.rootCause) rootCause = llm.data.rootCause;
+    if (Array.isArray(llm.data.recommendedActions) && llm.data.recommendedActions.length > 0) {
+      recommendedActions = llm.data.recommendedActions;
+    }
   }
 
   return {
     sessionId: `ai_err_${crypto.randomBytes(4).toString('hex')}`,
+    aiProvider: llm.usedLlm ? 'ENV_LLM' : 'DETERMINISTIC_FALLBACK',
+    aiModel: llm.model,
     category,
     severity,
     rootCause,

@@ -4,6 +4,7 @@ import { isMysqlEnabled, persistAllToMysql } from './db/mysql.js';
 import { attachOptionalAuth, correlationMiddleware, fail, ok } from './middleware/core.js';
 import { customerRouter } from './routes/customer.js';
 import { diningRouter } from './routes/dining.js';
+import { khanaKhajanaConnectMiddleware } from './routes/khanaKhajanaConnect.js';
 import { marketplaceRouter } from './routes/marketplace.js';
 import { openapiRouter } from './routes/openapi.js';
 import { opsRouter } from './routes/ops.js';
@@ -26,6 +27,7 @@ export function createApp() {
   );
   app.use(correlationMiddleware);
   app.use(attachOptionalAuth);
+  app.use(khanaKhajanaConnectMiddleware);
 
   // Automatic MySQL write-through persistence on every mutating request
   app.use((req, res, next) => {

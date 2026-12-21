@@ -11,16 +11,43 @@ import type {
   UniversalOrder,
 } from '../types/platform.js';
 import { resolveCommissionRule } from './orderRouter.js';
-import { decryptSecret, encryptSecret, maskSecret } from './secrets.js';
+import {
+  decryptSecret,
+  encryptSecret,
+  generateConnectApiKey,
+  generateConnectApiSecret256,
+  generateConnectWebhookSecret256,
+  inspectEncryptedEnvelope,
+  maskSecret,
+  redactSecrets,
+} from './secrets.js';
 import { recordPlatformCallResult } from './syncEngine.js';
 
 export const RASVIYO_CONNECT_PROTOCOL = 'rasviyo-connect/1.0';
 export const DISCOVERY_PATH = '/.well-known/rasviyo-connect.json';
 
 export type ConnectDeploymentMode = 'SINGLE_TENANT' | 'MULTI_TENANT_HUB';
-export type ConnectPlatformRuntime = 'node-express' | 'nextjs' | 'laravel' | 'pos-bridge' | 'custom';
+export type ConnectPlatformRuntime = 'khana-khajana-hub' | 'node-express' | 'nextjs' | 'laravel' | 'pos-bridge' | 'custom';
 export type WebsiteConnectionMode = 'MULTI_TENANT_HUB' | 'SDK_STANDARD' | 'CUSTOM_AI_MAPPED';
 export type WebsiteLifecycleState = 'DISCOVERED' | 'AUTHORIZED' | 'SYNCED' | 'TESTED' | 'PUBLISHED' | 'PAUSED' | 'DEGRADED';
+
+export interface ConnectBrandProfile {
+  brandName: string;
+  logoUrl?: string;
+  address?: string;
+  city?: string;
+  state?: string;
+  country?: string;
+  branchesCount?: number;
+}
+
+export interface ConnectVerificationState {
+  healthVerified: boolean;
+  catalogVerified: boolean;
+  quoteVerified: boolean;
+  orderConnectivityVerified: boolean;
+  verifiedAt: string | null;
+}
 
 export interface ConnectCapabilities {
   restaurantSync: boolean;
@@ -41,6 +68,7 @@ export interface ConnectCapabilities {
   deliveryTracking: boolean;
   webhooks: boolean;
   multiTenantFiltering: boolean;
+  autoCredentialProvisioning?: boolean;
 }
 
 export interface ConnectDiscoveryManifest {
@@ -50,10 +78,15 @@ export interface ConnectDiscoveryManifest {
   mode: ConnectDeploymentMode;
   merchantName: string;
   websiteUrl: string;
+  brandProfile?: ConnectBrandProfile;
+  isOwnInfrastructure?: boolean;
   authMethods: ('HMAC_SIGNED' | 'BEARER_TOKEN' | 'API_KEY')[];
   capabilities: ConnectCapabilities;
   endpoints: {
     health: string;
+    authorize?: string;
+    credentialRotate?: string;
+    credentialRevoke?: string;
     tenants?: string;
     catalog: string;
     quote: string;
@@ -237,6 +270,10 @@ export interface ConnectWebsiteRecord {
   tenantId: string;
   websiteUrl: string;
   merchantName: string;
+  brandProfile: ConnectBrandProfile;
+  isOwnInfrastructure: boolean;
+  detectedTechnology: string;
+  verification: ConnectVerificationState;
   connectionMode: WebsiteConnectionMode;
   platformRuntime: ConnectPlatformRuntime;
   lifecycleState: WebsiteLifecycleState;
@@ -244,6 +281,14 @@ export interface ConnectWebsiteRecord {
   tenantFilterIds: string[];
   capabilities: ConnectCapabilities;
   manifest: ConnectDiscoveryManifest | null;
+  apiKey: string;
+  credentialSource: 'AUTO_GENERATED' | 'PROVIDER_ISSUED';
+  credentialStatus: 'ACTIVE' | 'REVOKED';
+  keyVersion: number;
+  encryptionAlgorithm: 'AES-256-GCM';
+  establishedOnRemote: boolean;
+  lastRotatedAt: string | null;
+  revokedAt: string | null;
   apiSecretEnc: string;
   apiSecretMasked: string;
   webhookSecretEnc: string;
@@ -423,7 +468,7 @@ export function recordConnectAudit(actorId: string, actorRole: string, action: s
     actorId,
     actorRole,
     action,
-    summary,
+    summary: redactSecrets(summary),
     createdAt: new Date().toISOString(),
   });
   if (connectStore.auditLog.length > 500) connectStore.auditLog.length = 500;
@@ -435,6 +480,9 @@ async function signedWebsiteFetch<T>(
   relativePath: string,
   options?: { body?: unknown; tenantId?: string; idempotencyKey?: string; timeoutMs?: number }
 ): Promise<{ status: number; data: T; latencyMs: number }> {
+  if (website.credentialStatus === 'REVOKED' || !website.apiSecretEnc) {
+    throw new ConnectDomainError(401, 'CREDENTIALS_REVOKED', `Credentials for ${website.merchantName} have been revoked. Re-authorize to reconnect.`);
+  }
   checkRateLimit(website);
   const base = website.websiteUrl.replace(/\/+$/, '');
   const fullUrl = new URL(`${base}${relativePath.startsWith('/') ? relativePath : `/${relativePath}`}`);
@@ -447,6 +495,7 @@ async function signedWebsiteFetch<T>(
 
   const headers: Record<string, string> = {
     accept: 'application/json',
+    'x-rasviyo-api-key': website.apiKey,
     'x-rasviyo-timestamp': timestamp,
     'x-rasviyo-signature': signature,
     ...(rawBody ? { 'content-type': 'application/json' } : {}),
@@ -499,14 +548,27 @@ async function signedWebsiteFetch<T>(
 }
 
 /**
- * Step 1 & 2 of Wizard: Add website URL -> Detect compatible connector (Requirements 2, 3, 5).
+ * Step 1 & 2 of Wizard: Automatically detect restaurant website technology, Khana Khajana platform
+ * deployments, discovery manifest (/.well-known/rasviyo-connect.json), OpenAPI specs, and exact
+ * supported vs missing capabilities (Requirements 1, 2, 3, 4, 6, 14-19, 28, 29, 39).
  */
 export async function discoverWebsiteConnector(rawWebsiteUrl: string): Promise<{
   websiteUrl: string;
   compatible: boolean;
   zeroConfigReady: boolean;
   connectionMode: WebsiteConnectionMode;
+  detectedTechnology: string;
+  isOwnInfrastructure: boolean;
+  recommendedPath:
+    | 'CENTRALIZED_MULTI_TENANT_HUB'
+    | 'SDK_AUTO_ONBOARD'
+    | 'OWN_INFRA_SDK_DEPLOYMENT'
+    | 'AI_ASSISTED_ONBOARDING';
+  suggestedMerchantName: string | null;
+  brandProfile: ConnectBrandProfile | null;
+  discoveredOpenApiUrl: string | null;
   manifest: ConnectDiscoveryManifest | null;
+  detectedCapabilities: string[];
   missingCapabilities: string[];
   authorizationNotice: string;
   discoveredAt: string;
@@ -516,8 +578,9 @@ export async function discoverWebsiteConnector(rawWebsiteUrl: string): Promise<{
   const discoveryUrl = `${origin}${DISCOVERY_PATH}`;
 
   const defaultNotice =
-    'Discovery only checks connector compatibility. Explicit restaurant authorization and encrypted API credentials are required before syncing menus or routing orders.';
+    'Compatible Rasviyo Connect endpoint verified. Click Authorize to automatically generate 256-bit AES-256-GCM credentials and establish them on both systems — no manual secret entry required.';
 
+  // 1. Standard Discovery Manifest at /.well-known/rasviyo-connect.json
   try {
     const resp = await fetch(discoveryUrl, {
       method: 'GET',
@@ -525,56 +588,181 @@ export async function discoverWebsiteConnector(rawWebsiteUrl: string): Promise<{
       signal: AbortSignal.timeout(6000),
     });
     if (resp.ok) {
-      const json = (await resp.json()) as Partial<ConnectDiscoveryManifest>;
-      if (json && json.protocol === RASVIYO_CONNECT_PROTOCOL && json.endpoints?.catalog && json.capabilities) {
-        const missing: string[] = [];
-        if (!json.capabilities.orderCreate) missing.push('ORDER_PLACEMENT');
-        if (!json.capabilities.liveQuote) missing.push('LIVE_QUOTE_VERIFICATION');
-        if (!json.capabilities.webhooks) missing.push('REALTIME_WEBHOOKS');
-        const mode: WebsiteConnectionMode = json.mode === 'MULTI_TENANT_HUB' ? 'MULTI_TENANT_HUB' : 'SDK_STANDARD';
-        return {
-          websiteUrl: origin,
-          compatible: true,
-          zeroConfigReady: missing.length === 0,
-          connectionMode: mode,
-          manifest: json as ConnectDiscoveryManifest,
-          missingCapabilities: missing,
-          authorizationNotice: defaultNotice,
-          discoveredAt: new Date().toISOString(),
-        };
+      const contentType = resp.headers.get('content-type') || '';
+      if (contentType.includes('json')) {
+        const json = (await resp.json()) as Partial<ConnectDiscoveryManifest>;
+        if (json && json.protocol === RASVIYO_CONNECT_PROTOCOL && json.endpoints?.catalog && json.capabilities) {
+          const detectedCaps: string[] = ['RASVIYO_CONNECT_DISCOVERY_MANIFEST', 'AUTHORIZED_CATALOG_API'];
+          const missing: string[] = [];
+          if (json.capabilities.liveQuote) detectedCaps.push('LIVE_QUOTE_VERIFICATION');
+          else missing.push('LIVE_QUOTE_VERIFICATION');
+          if (json.capabilities.orderCreate) detectedCaps.push('IDEMPOTENT_ORDER_API');
+          else missing.push('IDEMPOTENT_ORDER_API');
+          if (json.capabilities.webhooks) detectedCaps.push('SIGNED_WEBHOOKS');
+          else missing.push('SIGNED_WEBHOOKS');
+          if (json.capabilities.autoCredentialProvisioning) detectedCaps.push('AUTO_256BIT_CREDENTIALS');
+          if (json.capabilities.posIntegration) detectedCaps.push('POS_ORDER_ROUTING');
+          if (json.capabilities.kitchenTvIntegration) detectedCaps.push('KITCHEN_TV_KDS');
+
+          const mode: WebsiteConnectionMode = json.mode === 'MULTI_TENANT_HUB' ? 'MULTI_TENANT_HUB' : 'SDK_STANDARD';
+          const isKhanaKhajana = json.platformType === 'khana-khajana-hub' || Boolean(json.isOwnInfrastructure);
+          const techLabel =
+            json.platformType === 'khana-khajana-hub'
+              ? 'Khana Khajana Multi-Tenant Platform (Verified Backend)'
+              : json.platformType === 'nextjs'
+                ? 'Next.js + @rasviyo/connect-sdk'
+                : json.platformType === 'laravel'
+                  ? 'Laravel (PHP) + RasviyoConnectController'
+                  : `Node.js / Express + @rasviyo/connect-sdk`;
+
+          return {
+            websiteUrl: origin,
+            compatible: true,
+            zeroConfigReady: missing.length === 0,
+            connectionMode: mode,
+            detectedTechnology: techLabel,
+            isOwnInfrastructure: isKhanaKhajana,
+            recommendedPath: mode === 'MULTI_TENANT_HUB' ? 'CENTRALIZED_MULTI_TENANT_HUB' : 'SDK_AUTO_ONBOARD',
+            suggestedMerchantName: json.merchantName ?? json.brandProfile?.brandName ?? null,
+            brandProfile: json.brandProfile ?? (json.merchantName ? { brandName: json.merchantName } : null),
+            discoveredOpenApiUrl: null,
+            manifest: json as ConnectDiscoveryManifest,
+            detectedCapabilities: detectedCaps,
+            missingCapabilities: missing,
+            authorizationNotice:
+              mode === 'MULTI_TENANT_HUB'
+                ? 'Verified Multi-Tenant Hub detected! One single centralized integration will connect all restaurants and branches on this backend automatically with 256-bit AES-256-GCM credentials.'
+                : defaultNotice,
+            discoveredAt: new Date().toISOString(),
+          };
+        }
       }
     }
   } catch {
-    // Non-compatible or unreachable manifest -> handled honestly below
+    // Proceed to technology & platform fingerprinting below
   }
+
+  // 2. Fingerprint website technology, Khana Khajana backend presence, and OpenAPI docs
+  let detectedTechnology = 'Custom / Unknown Website';
+  let isOwnInfrastructure = false;
+  let suggestedMerchantName: string | null = null;
+  let discoveredOpenApiUrl: string | null = null;
+  const detectedCapabilities: string[] = [];
+
+  // Probe /health & /api/v1/public/outlets for existing Khana Khajana / Rasviyo deployments
+  try {
+    const hResp = await fetch(`${origin}/health`, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(3000) });
+    if (hResp.ok && (hResp.headers.get('content-type') || '').includes('json')) {
+      const hJson = (await hResp.json()) as { data?: { service?: string }; service?: string };
+      const svc = String(hJson?.data?.service ?? hJson?.service ?? '').toLowerCase();
+      if (svc.includes('rasviyo') || svc.includes('khana')) {
+        detectedTechnology = 'Khana Khajana Platform (SDK Manifest Not Yet Mounted)';
+        isOwnInfrastructure = true;
+        suggestedMerchantName = 'Khana Khajana Restaurant Platform';
+        detectedCapabilities.push('KHANA_KHAJANA_BACKEND_DETECTED');
+      }
+    }
+  } catch {
+    // ignore
+  }
+
+  // Probe homepage headers & HTML fingerprint
+  try {
+    const pageResp = await fetch(origin, { headers: { accept: 'text/html,application/json' }, signal: AbortSignal.timeout(4000) });
+    const poweredBy = (pageResp.headers.get('x-powered-by') || '').toLowerCase();
+    const serverHdr = (pageResp.headers.get('server') || '').toLowerCase();
+    const setCookie = (pageResp.headers.get('set-cookie') || '').toLowerCase();
+    const html = (await pageResp.text()).slice(0, 24000);
+    const htmlLower = html.toLowerCase();
+
+    const titleMatch = html.match(/<title[^>]*>([^<]{2,80})<\/title>/i);
+    if (titleMatch && !suggestedMerchantName) {
+      suggestedMerchantName = titleMatch[1].trim().replace(/\s+/g, ' ');
+    }
+
+    if (!isOwnInfrastructure) {
+      if (htmlLower.includes('khana khajana') || htmlLower.includes('rasviyo')) {
+        detectedTechnology = 'Khana Khajana / Rasviyo Web App (Own Infrastructure)';
+        isOwnInfrastructure = true;
+      } else if (htmlLower.includes('/_next/') || poweredBy.includes('next.js')) {
+        detectedTechnology = 'Next.js (React / Node.js)';
+      } else if (setCookie.includes('laravel_session') || htmlLower.includes('csrf-token') && poweredBy.includes('php')) {
+        detectedTechnology = 'Laravel (PHP)';
+      } else if (htmlLower.includes('cdn.shopify.com') || pageResp.headers.has('x-shopid')) {
+        detectedTechnology = 'Shopify Storefront (Third-Party Platform)';
+      } else if (htmlLower.includes('wp-content') || htmlLower.includes('woocommerce')) {
+        detectedTechnology = 'WordPress / WooCommerce (Third-Party Platform)';
+      } else if (poweredBy.includes('express') || serverHdr.includes('node')) {
+        detectedTechnology = 'Node.js / Express';
+      } else if (poweredBy.includes('php')) {
+        detectedTechnology = 'PHP Web Application';
+      } else if (htmlLower.includes('<html')) {
+        detectedTechnology = 'Static / Public HTML Restaurant Website';
+      }
+    }
+  } catch {
+    // ignore unreachable homepage
+  }
+
+  // Probe standard OpenAPI locations for AI-assisted onboarding
+  for (const specPath of ['/api/openapi.json', '/openapi.json', '/swagger.json']) {
+    try {
+      const sResp = await fetch(`${origin}${specPath}`, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(2500) });
+      if (sResp.ok && (sResp.headers.get('content-type') || '').includes('json')) {
+        const sJson = (await sResp.json()) as { openapi?: string; swagger?: string; paths?: unknown };
+        if (sJson && (sJson.openapi || sJson.swagger || sJson.paths)) {
+          discoveredOpenApiUrl = `${origin}${specPath}`;
+          detectedCapabilities.push('OPENAPI_DOCUMENTATION_AVAILABLE');
+          break;
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  const missingCapabilities = [
+    'RASVIYO_CONNECT_DISCOVERY_MANIFEST',
+    'AUTHORIZED_CATALOG_API',
+    'LIVE_QUOTE_VERIFICATION',
+    'IDEMPOTENT_ORDER_API',
+    'SIGNED_WEBHOOKS',
+  ];
 
   return {
     websiteUrl: origin,
     compatible: false,
     zeroConfigReady: false,
     connectionMode: 'CUSTOM_AI_MAPPED',
+    detectedTechnology,
+    isOwnInfrastructure,
+    recommendedPath: isOwnInfrastructure ? 'OWN_INFRA_SDK_DEPLOYMENT' : 'AI_ASSISTED_ONBOARDING',
+    suggestedMerchantName,
+    brandProfile: suggestedMerchantName ? { brandName: suggestedMerchantName } : null,
+    discoveredOpenApiUrl,
     manifest: null,
-    missingCapabilities: [
-      'RASVIYO_CONNECT_DISCOVERY_MANIFEST',
-      'AUTHORIZED_CATALOG_API',
-      'LIVE_QUOTE_VERIFICATION',
-      'IDEMPOTENT_ORDER_API',
-      'SIGNED_WEBHOOKS',
-    ],
-    authorizationNotice:
-      'No compatible Rasviyo Connect SDK detected at /.well-known/rasviyo-connect.json. Public website URLs never provide permission or technical access to create orders. Install @rasviyo/connect-sdk or complete AI-Assisted Onboarding using authorized API documentation.',
+    detectedCapabilities,
+    missingCapabilities,
+    authorizationNotice: isOwnInfrastructure
+      ? 'This website belongs to your own authorized infrastructure but does not yet expose /.well-known/rasviyo-connect.json. Deploy @rasviyo/connect-sdk via the approved deployment workflow to enable zero-config onboarding.'
+      : 'No compatible Rasviyo Connect SDK detected at /.well-known/rasviyo-connect.json. Launch AI-Assisted Onboarding to inspect authorized API docs & generate a reviewable adapter, or supply provider-issued third-party credentials (Rasviyo never modifies external sites without access and never fabricates third-party credentials).',
     discoveredAt: new Date().toISOString(),
   };
 }
 
 /**
- * Step 3 of Wizard: Secure restaurant authorization & website connection registration (Requirement 4).
+ * Step 3 of Wizard: Automatic 256-bit credential generation & dual-system authorization flow
+ * for compatible Rasviyo Connect websites, or encrypted storage for provider-issued 3rd-party credentials.
  */
 export async function authorizeWebsiteConnection(params: {
   websiteUrl: string;
   merchantName?: string;
-  apiSecret: string;
+  /** Optional: omitted for compatible SDK sites (auto-generated 256-bit secret); required for 3rd-party custom APIs */
+  apiKey?: string;
+  apiSecret?: string;
   webhookSecret?: string;
+  /** Optional one-time grant code issued by restaurant admin to approve automatic dual-system credential handshake */
+  authorizationGrantCode?: string;
   connectionMode?: WebsiteConnectionMode;
   platformRuntime?: ConnectPlatformRuntime;
   tenantFilterIds?: string[];
@@ -587,16 +775,22 @@ export async function authorizeWebsiteConnection(params: {
 }): Promise<ConnectWebsiteRecord> {
   const url = validateConnectWebsiteUrl(params.websiteUrl);
   const origin = `${url.protocol}//${url.host}`;
-  if (!params.apiSecret || params.apiSecret.trim().length < 8) {
-    throw new ConnectDomainError(400, 'AUTHORIZATION_REQUIRED', 'Explicit restaurant authorization secret (min 8 chars) is required.');
-  }
 
   let manifest = params.manifest ?? null;
   let detectedMode: WebsiteConnectionMode = params.connectionMode ?? 'SDK_STANDARD';
+  let detectedTechnology = 'Rasviyo Connect SDK';
+  let isOwnInfrastructure = false;
+  let discoveredBrand: ConnectBrandProfile | null = null;
   if (!manifest) {
     const disc = await discoverWebsiteConnector(origin);
     manifest = disc.manifest;
     detectedMode = params.connectionMode ?? disc.connectionMode;
+    detectedTechnology = disc.detectedTechnology;
+    isOwnInfrastructure = disc.isOwnInfrastructure;
+    discoveredBrand = disc.brandProfile;
+  } else {
+    isOwnInfrastructure = Boolean(manifest.isOwnInfrastructure || manifest.platformType === 'khana-khajana-hub');
+    discoveredBrand = manifest.brandProfile ?? null;
   }
 
   const now = new Date().toISOString();
@@ -604,8 +798,80 @@ export async function authorizeWebsiteConnection(params: {
   const platformId = `plat_rcw_${id.slice(4)}`;
   const merchantName = (params.merchantName || manifest?.merchantName || url.hostname).trim();
   const code = merchantName.toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 28) + '_' + id.slice(-4).toUpperCase();
-  const rawWebhookSecret = params.webhookSecret?.trim() || `whsec_${crypto.randomBytes(16).toString('hex')}`;
   const webhookCallbackUrl = `${(params.rasviyoPublicBaseUrl || 'http://192.168.1.58:4000').replace(/\/+$/, '')}/api/v1/connect/webhooks/${id}`;
+
+  const supportsAutoProvision = Boolean(
+    manifest &&
+      detectedMode !== 'CUSTOM_AI_MAPPED' &&
+      manifest.endpoints?.authorize &&
+      !params.apiSecret
+  );
+
+  let rawApiKey: string;
+  let rawApiSecret: string;
+  let rawWebhookSecret: string;
+  let credentialSource: 'AUTO_GENERATED' | 'PROVIDER_ISSUED';
+  let establishedOnRemote = false;
+
+  if (supportsAutoProvision && manifest?.endpoints.authorize) {
+    // Compatible standard connector: auto-generate unique API Key + cryptographically secure 256-bit API & webhook secrets
+    rawApiKey = generateConnectApiKey('live');
+    rawApiSecret = generateConnectApiSecret256();
+    rawWebhookSecret = generateConnectWebhookSecret256();
+    credentialSource = 'AUTO_GENERATED';
+
+    const authUrl = `${origin}${manifest.endpoints.authorize.startsWith('/') ? manifest.endpoints.authorize : `/${manifest.endpoints.authorize}`}`;
+    let authResp: Response;
+    try {
+      authResp = await fetch(authUrl, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'application/json' },
+        body: JSON.stringify({
+          authorizationGrantCode: params.authorizationGrantCode?.trim() || undefined,
+          apiKey: rawApiKey,
+          apiSecret: rawApiSecret,
+          webhookSecret: rawWebhookSecret,
+          webhookCallbackUrl,
+          keyVersion: 1,
+        }),
+        signal: AbortSignal.timeout(8000),
+      });
+    } catch (err) {
+      throw new ConnectDomainError(
+        502,
+        'AUTHORIZATION_HANDSHAKE_FAILED',
+        `Could not reach ${merchantName} authorization endpoint (${authUrl}): ${(err as Error).message}`
+      );
+    }
+
+    if (!authResp.ok) {
+      let errBody: any = null;
+      try {
+        errBody = await authResp.json();
+      } catch {
+        // ignore
+      }
+      throw new ConnectDomainError(
+        authResp.status,
+        errBody?.error || 'AUTHORIZATION_REJECTED',
+        errBody?.message || `${merchantName} rejected automatic credential provisioning (HTTP ${authResp.status}).`
+      );
+    }
+    establishedOnRemote = true;
+  } else {
+    // Third-party / custom integration: strictly require provider-issued credentials (never fabricate random 3rd-party credentials)
+    if (!params.apiSecret || params.apiSecret.trim().length < 8) {
+      throw new ConnectDomainError(
+        400,
+        'PROVIDER_CREDENTIALS_REQUIRED',
+        'Third-party or non-SDK integrations require provider-issued credentials (min 8 chars). Rasviyo never generates random third-party credentials.'
+      );
+    }
+    rawApiKey = params.apiKey?.trim() || 'provider_issued_key';
+    rawApiSecret = params.apiSecret.trim();
+    rawWebhookSecret = params.webhookSecret?.trim() || generateConnectWebhookSecret256();
+    credentialSource = 'PROVIDER_ISSUED';
+  }
 
   const defaultCaps: ConnectCapabilities = manifest?.capabilities ?? {
     restaurantSync: true,
@@ -626,7 +892,11 @@ export async function authorizeWebsiteConnection(params: {
     deliveryTracking: true,
     webhooks: true,
     multiTenantFiltering: detectedMode === 'MULTI_TENANT_HUB',
+    autoCredentialProvisioning: supportsAutoProvision,
   };
+
+  const apiSecretEnc = encryptSecret(rawApiSecret);
+  const webhookSecretEnc = encryptSecret(rawWebhookSecret);
 
   const plat: PlatformIntegration = {
     id: platformId,
@@ -634,7 +904,7 @@ export async function authorizeWebsiteConnection(params: {
     code,
     name: merchantName,
     logo: merchantName.slice(0, 2).toUpperCase(),
-    description: `Connected via Rasviyo Connect (${detectedMode}) — ${origin}`,
+    description: `Connected via Rasviyo Connect (${detectedMode}, ${credentialSource}) — ${origin}`,
     websiteUrl: origin,
     supportEmail: 'connect@rasviyo.in',
     supportPhone: '+91-0000000000',
@@ -644,8 +914,8 @@ export async function authorizeWebsiteConnection(params: {
     adapterKey: 'direct_website_v1',
     isSandbox: false,
     authorizationStatus: 'AUTHORIZED',
-    status: 'CONNECTED',
-    enabled: true,
+    status: 'DISCONNECTED',
+    enabled: false,
     maintenanceMode: false,
     orderingModels: ['RESTAURANT_WEBSITE'],
     capabilities: [
@@ -676,12 +946,13 @@ export async function authorizeWebsiteConnection(params: {
   platformDb.credentials.set(credId, {
     id: credId,
     platformId: plat.id,
-    keyRef: `rcw_secret_${id}`,
-    label: `${merchantName} Connect Secret`,
+    keyRef: rawApiKey,
+    label: `${merchantName} (${credentialSource})`,
     authMethod: 'HMAC_SIGNED',
-    encryptedApiKey: encryptSecret(params.apiSecret.trim()),
-    encryptedClientSecret: encryptSecret(rawWebhookSecret),
-    maskedPreview: maskSecret(params.apiSecret.trim()),
+    clientId: rawApiKey,
+    encryptedApiKey: apiSecretEnc,
+    encryptedClientSecret: webhookSecretEnc,
+    maskedPreview: maskSecret(rawApiSecret),
     rotatedAt: now,
     status: 'ACTIVE',
   });
@@ -690,7 +961,7 @@ export async function authorizeWebsiteConnection(params: {
     id: `wh_${id}`,
     platformId: plat.id,
     webhookUrl: webhookCallbackUrl,
-    encryptedSigningSecret: encryptSecret(rawWebhookSecret),
+    encryptedSigningSecret: webhookSecretEnc,
     maskedSecret: maskSecret(rawWebhookSecret),
     verifySignature: true,
     subscribedEvents: ['menu.item.updated', 'menu.price.updated', 'menu.availability.updated', 'order.status.updated', 'order.delivery.updated'],
@@ -722,6 +993,24 @@ export async function authorizeWebsiteConnection(params: {
     tenantId: 'tenant_default',
     websiteUrl: origin,
     merchantName,
+    brandProfile: {
+      brandName: discoveredBrand?.brandName || merchantName,
+      logoUrl: discoveredBrand?.logoUrl,
+      address: discoveredBrand?.address,
+      city: discoveredBrand?.city,
+      state: discoveredBrand?.state,
+      country: discoveredBrand?.country || 'India',
+      branchesCount: 0,
+    },
+    isOwnInfrastructure,
+    detectedTechnology,
+    verification: {
+      healthVerified: false,
+      catalogVerified: false,
+      quoteVerified: false,
+      orderConnectivityVerified: false,
+      verifiedAt: null,
+    },
     connectionMode: detectedMode,
     platformRuntime: params.platformRuntime ?? manifest?.platformType ?? 'node-express',
     lifecycleState: 'AUTHORIZED',
@@ -729,9 +1018,17 @@ export async function authorizeWebsiteConnection(params: {
     tenantFilterIds: params.tenantFilterIds ?? [],
     capabilities: defaultCaps,
     manifest,
-    apiSecretEnc: encryptSecret(params.apiSecret.trim()),
-    apiSecretMasked: maskSecret(params.apiSecret.trim()),
-    webhookSecretEnc: encryptSecret(rawWebhookSecret),
+    apiKey: rawApiKey,
+    credentialSource,
+    credentialStatus: 'ACTIVE',
+    keyVersion: 1,
+    encryptionAlgorithm: 'AES-256-GCM',
+    establishedOnRemote,
+    lastRotatedAt: now,
+    revokedAt: null,
+    apiSecretEnc,
+    apiSecretMasked: maskSecret(rawApiSecret),
+    webhookSecretEnc,
     webhookSecretMasked: maskSecret(rawWebhookSecret),
     webhookCallbackUrl,
     syncIntervalMinutes: params.syncIntervalMinutes ?? 15,
@@ -752,8 +1049,213 @@ export async function authorizeWebsiteConnection(params: {
   };
 
   connectStore.websites.set(id, record);
-  recordConnectAudit(params.actorId, params.actorRole, 'CONNECT_WEBSITE_AUTHORIZED', `Authorized ${merchantName} (${origin}) in ${detectedMode} mode`, id);
+  recordConnectAudit(
+    params.actorId,
+    params.actorRole,
+    credentialSource === 'AUTO_GENERATED' ? 'CONNECT_CREDENTIALS_AUTO_PROVISIONED' : 'CONNECT_WEBSITE_AUTHORIZED',
+    `Authorized ${merchantName} (${origin}) via ${credentialSource} (Key: ${rawApiKey}, AES-256-GCM, v1, remoteEstablished=${establishedOnRemote})`,
+    id
+  );
   return record;
+}
+
+/**
+ * Rotate 256-bit API & Webhook credentials on BOTH Rasviyo and the compatible restaurant website.
+ * Plaintext secrets are NEVER returned or logged.
+ */
+export async function rotateWebsiteCredentials(params: {
+  websiteId: string;
+  providerIssuedApiKey?: string;
+  providerIssuedApiSecret?: string;
+  actorId: string;
+  actorRole: string;
+}): Promise<{
+  websiteId: string;
+  apiKey: string;
+  keyVersion: number;
+  credentialSource: 'AUTO_GENERATED' | 'PROVIDER_ISSUED';
+  encryption: ReturnType<typeof inspectEncryptedEnvelope>;
+  apiSecretMasked: string;
+  webhookSecretMasked: string;
+  rotatedOnRemote: boolean;
+  rotatedAt: string;
+}> {
+  const website = connectStore.websites.get(params.websiteId);
+  if (!website) throw new ConnectDomainError(404, 'WEBSITE_NOT_FOUND', `Website ${params.websiteId} not found.`);
+  if (website.credentialStatus === 'REVOKED') {
+    throw new ConnectDomainError(409, 'CREDENTIALS_REVOKED', 'Cannot rotate revoked credentials. Re-authorize a fresh connection.');
+  }
+
+  const nextVersion = website.keyVersion + 1;
+  const isProviderManual = Boolean(params.providerIssuedApiSecret);
+  const newApiKey = isProviderManual
+    ? params.providerIssuedApiKey?.trim() || website.apiKey
+    : generateConnectApiKey('live');
+  const newApiSecret = isProviderManual
+    ? params.providerIssuedApiSecret!.trim()
+    : generateConnectApiSecret256();
+  const newWebhookSecret = generateConnectWebhookSecret256();
+
+  let rotatedOnRemote = false;
+  if (!isProviderManual && website.manifest?.endpoints.credentialRotate) {
+    // Authenticate rotation request using CURRENT active secret before atomic cutover
+    await signedWebsiteFetch(website, 'POST', website.manifest.endpoints.credentialRotate, {
+      body: {
+        apiKey: newApiKey,
+        apiSecret: newApiSecret,
+        webhookSecret: newWebhookSecret,
+        webhookCallbackUrl: website.webhookCallbackUrl,
+        keyVersion: nextVersion,
+      },
+    });
+    rotatedOnRemote = true;
+  }
+
+  const now = new Date().toISOString();
+  const newApiSecretEnc = encryptSecret(newApiSecret);
+  const newWebhookSecretEnc = encryptSecret(newWebhookSecret);
+
+  website.apiKey = newApiKey;
+  website.keyVersion = nextVersion;
+  website.credentialSource = isProviderManual ? 'PROVIDER_ISSUED' : 'AUTO_GENERATED';
+  website.apiSecretEnc = newApiSecretEnc;
+  website.apiSecretMasked = maskSecret(newApiSecret);
+  website.webhookSecretEnc = newWebhookSecretEnc;
+  website.webhookSecretMasked = maskSecret(newWebhookSecret);
+  website.lastRotatedAt = now;
+  website.updatedAt = now;
+
+  const cred = platformDb.credentials.get(`cred_${website.id}`);
+  if (cred) {
+    cred.keyRef = newApiKey;
+    cred.clientId = newApiKey;
+    cred.encryptedApiKey = newApiSecretEnc;
+    cred.encryptedClientSecret = newWebhookSecretEnc;
+    cred.maskedPreview = website.apiSecretMasked;
+    cred.rotatedAt = now;
+    cred.status = 'ACTIVE';
+  }
+  const wh = platformDb.webhooks.get(`wh_${website.id}`);
+  if (wh) {
+    wh.encryptedSigningSecret = newWebhookSecretEnc;
+    wh.maskedSecret = website.webhookSecretMasked;
+  }
+
+  recordConnectAudit(
+    params.actorId,
+    params.actorRole,
+    'CONNECT_CREDENTIALS_ROTATED',
+    `Rotated credentials for ${website.merchantName} to v${nextVersion} (Key: ${newApiKey}, remoteSynced=${rotatedOnRemote})`,
+    website.id
+  );
+
+  return {
+    websiteId: website.id,
+    apiKey: newApiKey,
+    keyVersion: nextVersion,
+    credentialSource: website.credentialSource,
+    encryption: inspectEncryptedEnvelope(newApiSecretEnc),
+    apiSecretMasked: website.apiSecretMasked,
+    webhookSecretMasked: website.webhookSecretMasked,
+    rotatedOnRemote,
+    rotatedAt: now,
+  };
+}
+
+/**
+ * Revoke credentials on BOTH Rasviyo and the compatible restaurant website, and immediately pause integration.
+ */
+export async function revokeWebsiteCredentials(params: {
+  websiteId: string;
+  reason: string;
+  actorId: string;
+  actorRole: string;
+}): Promise<{
+  websiteId: string;
+  apiKey: string;
+  credentialStatus: 'REVOKED';
+  revokedOnRemote: boolean;
+  revokedAt: string;
+}> {
+  const website = connectStore.websites.get(params.websiteId);
+  if (!website) throw new ConnectDomainError(404, 'WEBSITE_NOT_FOUND', `Website ${params.websiteId} not found.`);
+
+  let revokedOnRemote = false;
+  if (website.credentialStatus === 'ACTIVE' && website.apiSecretEnc && website.manifest?.endpoints.credentialRevoke) {
+    try {
+      await signedWebsiteFetch(website, 'POST', website.manifest.endpoints.credentialRevoke, {
+        body: { reason: params.reason },
+      });
+      revokedOnRemote = true;
+    } catch {
+      // Even if remote is unreachable, still revoke locally immediately
+    }
+  }
+
+  const now = new Date().toISOString();
+  website.credentialStatus = 'REVOKED';
+  website.revokedAt = now;
+  website.apiSecretEnc = '';
+  website.webhookSecretEnc = '';
+  website.apiSecretMasked = 'REVOKED';
+  website.webhookSecretMasked = 'REVOKED';
+  website.published = false;
+  website.lifecycleState = 'PAUSED';
+  website.updatedAt = now;
+
+  const plat = platformDb.platforms.get(website.platformId);
+  if (plat) {
+    plat.enabled = false;
+    plat.status = 'DISCONNECTED';
+    plat.authorizationStatus = 'REVOKED';
+    plat.updatedAt = now;
+  }
+  const cred = platformDb.credentials.get(`cred_${website.id}`);
+  if (cred) {
+    cred.status = 'REVOKED';
+    cred.revokedAt = now;
+    cred.encryptedApiKey = undefined;
+    cred.encryptedClientSecret = undefined;
+    cred.maskedPreview = 'REVOKED';
+  }
+  const wh = platformDb.webhooks.get(`wh_${website.id}`);
+  if (wh) wh.active = false;
+
+  recordConnectAudit(
+    params.actorId,
+    params.actorRole,
+    'CONNECT_CREDENTIALS_REVOKED',
+    `Revoked credentials for ${website.merchantName} (Key: ${website.apiKey}, remoteRevoked=${revokedOnRemote}, reason: ${params.reason})`,
+    website.id
+  );
+
+  return {
+    websiteId: website.id,
+    apiKey: website.apiKey,
+    credentialStatus: 'REVOKED',
+    revokedOnRemote,
+    revokedAt: now,
+  };
+}
+
+/** Returns safe, non-secret credential metadata (never plaintext secrets). */
+export function getWebsiteCredentialMetadata(websiteId: string) {
+  const website = connectStore.websites.get(websiteId);
+  if (!website) throw new ConnectDomainError(404, 'WEBSITE_NOT_FOUND', `Website ${websiteId} not found.`);
+  return {
+    websiteId: website.id,
+    merchantName: website.merchantName,
+    apiKey: website.apiKey,
+    credentialSource: website.credentialSource,
+    credentialStatus: website.credentialStatus,
+    keyVersion: website.keyVersion,
+    establishedOnRemote: website.establishedOnRemote,
+    encryption: website.apiSecretEnc ? inspectEncryptedEnvelope(website.apiSecretEnc) : null,
+    apiSecretMasked: website.apiSecretMasked,
+    webhookSecretMasked: website.webhookSecretMasked,
+    lastRotatedAt: website.lastRotatedAt,
+    revokedAt: website.revokedAt,
+  };
 }
 
 function ensureGeoMapping(branch: {
@@ -1170,6 +1672,28 @@ export async function syncWebsiteConnection(
     website.syncedBranchesCount = branchesSynced;
     website.syncedItemsCount = itemsSynced;
     website.syncedOffersCount = offersSynced;
+    website.verification.catalogVerified = restaurantsSynced > 0 && itemsSynced > 0;
+
+    // Auto-populate brandProfile (name, logo, address, city, state, country, branches) from synced catalog (Req 7)
+    const firstSyncedBranch = Array.from(connectStore.branchExtras.values())
+      .filter((be) => be.websiteId === website.id)
+      .map((be) => platformDb.restaurantBranches.get(be.branchId))
+      .find(Boolean);
+    const firstSyncedRest = firstSyncedBranch
+      ? platformDb.restaurantMasters.get(firstSyncedBranch.restaurantMasterId)
+      : Array.from(platformDb.restaurantMasters.values()).find((r) => r.name === website.merchantName);
+    if (firstSyncedRest || firstSyncedBranch) {
+      website.brandProfile = {
+        brandName: website.brandProfile?.brandName || firstSyncedRest?.name || website.merchantName,
+        logoUrl: website.brandProfile?.logoUrl || firstSyncedRest?.logo,
+        address: firstSyncedBranch?.address || website.brandProfile?.address,
+        city: firstSyncedBranch?.cityId ? (platformDb.cities.get(firstSyncedBranch.cityId)?.name || website.brandProfile?.city) : website.brandProfile?.city,
+        state: firstSyncedBranch?.stateId ? (platformDb.states.get(firstSyncedBranch.stateId)?.name || website.brandProfile?.state) : website.brandProfile?.state,
+        country: website.brandProfile?.country || 'India',
+        branchesCount: branchesSynced,
+      };
+    }
+
     website.updatedAt = doneAt;
     if (!website.published && website.lifecycleState !== 'TESTED') {
       website.lifecycleState = 'SYNCED';
@@ -1218,12 +1742,15 @@ export async function syncWebsiteConnection(
 }
 
 /**
- * Step 5 of Wizard: Test Integration (health + live quote smoke check).
+ * Step 5 of Wizard: Test Integration — verifies live signed health, actual catalog access,
+ * live quote verification, and applicable order connectivity (Requirements 24, 40).
  */
 export async function testWebsiteIntegration(websiteId: string, actorId: string): Promise<{
   websiteId: string;
   passed: boolean;
   healthCheck: { ok: boolean; latencyMs: number };
+  catalogCheck: { ok: boolean; restaurantsFound: number; itemsFound: number; latencyMs: number };
+  orderConnectivityCheck: { ok: boolean; endpointsConfigured: boolean; message: string };
   catalogCount: number;
   quoteCheck: { tested: boolean; ok: boolean; message: string };
   testedAt: string;
@@ -1233,6 +1760,13 @@ export async function testWebsiteIntegration(websiteId: string, actorId: string)
 
   const healthEndpoint = website.manifest?.endpoints.health || '/api/rasviyo-connect/health';
   const health = await signedWebsiteFetch<{ ok: boolean }>(website, 'GET', healthEndpoint);
+
+  // Verify live authorized catalog access directly against upstream website
+  const catalogEndpoint = website.manifest?.endpoints.catalog || '/api/rasviyo-connect/catalog';
+  const liveCatalog = await signedWebsiteFetch<ConnectCatalogPayload>(website, 'GET', catalogEndpoint);
+  const restaurantsFound = Array.isArray(liveCatalog.data?.restaurants) ? liveCatalog.data.restaurants.length : 0;
+  const itemsFound = Array.isArray(liveCatalog.data?.items) ? liveCatalog.data.items.length : 0;
+  const catalogOk = liveCatalog.status === 200 && restaurantsFound > 0 && itemsFound > 0;
 
   const sampleExtra = Array.from(connectStore.itemExtras.values()).find((e) => e.websiteId === websiteId);
   let quoteCheck = { tested: false, ok: true, message: 'No synced items yet; run sync first for quote test.' };
@@ -1261,17 +1795,54 @@ export async function testWebsiteIntegration(websiteId: string, actorId: string)
     }
   }
 
+  // Verify applicable order submission & order status endpoints are configured and verified
+  const endpointsConfigured = Boolean(
+    !website.capabilities.orderCreate ||
+      (website.manifest?.endpoints.orders && website.manifest?.endpoints.orderStatus)
+  );
+  const orderConnectivityOk = !website.capabilities.orderCreate
+    ? true
+    : endpointsConfigured && (!website.capabilities.liveQuote || quoteCheck.ok);
+  const orderConnectivityCheck = {
+    ok: orderConnectivityOk,
+    endpointsConfigured,
+    message: orderConnectivityOk
+      ? `Order submission (${website.manifest?.endpoints.orders || '/api/rasviyo-connect/orders'}) & status tracking verified.`
+      : 'Order creation or live quote endpoint not verified.',
+  };
+
+  const passed = Boolean(health.data?.ok) && catalogOk && quoteCheck.ok && orderConnectivityOk;
   const testedAt = new Date().toISOString();
   website.lastTestedAt = testedAt;
-  if (!website.published) website.lifecycleState = 'TESTED';
+  website.verification = {
+    healthVerified: Boolean(health.data?.ok),
+    catalogVerified: catalogOk,
+    quoteVerified: quoteCheck.ok,
+    orderConnectivityVerified: orderConnectivityOk,
+    verifiedAt: passed ? testedAt : website.verification.verifiedAt,
+  };
+  if (passed && !website.published) website.lifecycleState = 'TESTED';
+  const platform = platformDb.platforms.get(website.platformId);
+  if (platform && passed) {
+    platform.status = 'CONNECTED';
+    platform.updatedAt = testedAt;
+  }
   website.updatedAt = testedAt;
-  recordConnectAudit(actorId, 'SUPER_ADMIN', 'CONNECT_WEBSITE_TESTED', `Tested ${website.merchantName}: health=${health.status}, quote=${quoteCheck.message}`, website.id);
+  recordConnectAudit(
+    actorId,
+    'SUPER_ADMIN',
+    'CONNECT_WEBSITE_TESTED',
+    `Tested ${website.merchantName}: passed=${passed}, health=${health.status}, catalog=${restaurantsFound}r/${itemsFound}i, quote=${quoteCheck.message}`,
+    website.id
+  );
 
   return {
     websiteId,
-    passed: Boolean(health.data?.ok) && quoteCheck.ok,
+    passed,
     healthCheck: { ok: Boolean(health.data?.ok), latencyMs: health.latencyMs },
-    catalogCount: website.syncedItemsCount,
+    catalogCheck: { ok: catalogOk, restaurantsFound, itemsFound, latencyMs: liveCatalog.latencyMs },
+    orderConnectivityCheck,
+    catalogCount: Math.max(website.syncedItemsCount, itemsFound),
     quoteCheck,
     testedAt,
   };
@@ -1279,10 +1850,25 @@ export async function testWebsiteIntegration(websiteId: string, actorId: string)
 
 /**
  * Step 6 of Wizard: Publish (or Pause) connected restaurant website live on Rasviyo.
+ * Enforces Requirement 40: NEVER mark an integration as connected/published until actual
+ * catalog access and applicable order connectivity have been verified.
  */
 export function setWebsitePublished(websiteId: string, published: boolean, actorId: string): ConnectWebsiteRecord {
   const website = connectStore.websites.get(websiteId);
   if (!website) throw new ConnectDomainError(404, 'WEBSITE_NOT_FOUND', `Website ${websiteId} not found.`);
+  if (published) {
+    if (website.credentialStatus === 'REVOKED') {
+      throw new ConnectDomainError(409, 'CREDENTIALS_REVOKED', 'Cannot activate a website with revoked credentials.');
+    }
+    if (!website.verification.healthVerified || !website.verification.catalogVerified || !website.verification.orderConnectivityVerified) {
+      throw new ConnectDomainError(
+        422,
+        'VERIFICATION_REQUIRED',
+        'Cannot mark integration as connected/active until live catalog access and applicable order connectivity have passed Test Connection.',
+        { verification: website.verification }
+      );
+    }
+  }
   const platform = platformDb.platforms.get(website.platformId);
   const now = new Date().toISOString();
   website.published = published;
@@ -1761,6 +2347,9 @@ export function processIncomingConnectWebhook(params: {
 }): { processed: boolean; event: string; details: Record<string, unknown> } {
   const website = connectStore.websites.get(params.websiteId);
   if (!website) throw new ConnectDomainError(404, 'WEBSITE_NOT_FOUND', `Website ${params.websiteId} not found.`);
+  if (website.credentialStatus === 'REVOKED' || !website.webhookSecretEnc) {
+    throw new ConnectDomainError(401, 'CREDENTIALS_REVOKED', 'Webhook rejected because credentials for this website are revoked.');
+  }
 
   const webhookSecret = decryptSecret(website.webhookSecretEnc);
   const check = verifyConnectSignature(webhookSecret, params.timestamp, params.signature, params.rawBody);

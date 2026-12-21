@@ -9,10 +9,13 @@ import {
   createConnectOrder,
   discoverWebsiteConnector,
   getConnectAnalyticsReport,
+  getWebsiteCredentialMetadata,
   pollConnectOrderStatus,
   processIncomingConnectWebhook,
   queryUnifiedConnectCatalog,
   recordConnectAudit,
+  revokeWebsiteCredentials,
+  rotateWebsiteCredentials,
   setWebsitePublished,
   syncWebsiteConnection,
   testWebsiteIntegration,
@@ -20,10 +23,13 @@ import {
 import {
   analyzeAuthorizedApiDocs,
   diagnoseIntegrationError,
+  generateIntegrationAdapter,
+  getAiProviderStatus,
   suggestFieldMappings,
 } from '../domain/rasviyoConnectAi.js';
 import { fail, ok, requireAuth } from '../middleware/core.js';
 import { platformDb } from '../store/platformDb.js';
+import { issueKhanaKhajanaPairingCode } from './khanaKhajanaConnect.js';
 
 export const rasviyoConnectRouter = Router();
 
@@ -86,16 +92,18 @@ rasviyoConnectRouter.post('/admin/connect/discover', requireAuth([...ADMIN_ROLES
   }
 });
 
-/** Step 3: Authorize & register website connection (stores AES-256-GCM encrypted credentials) */
+/** Step 3: Authorize & register website connection (auto-provisions 256-bit credentials for compatible SDK sites; encrypts provider-issued secrets for 3rd-party APIs) */
 rasviyoConnectRouter.post('/admin/connect/websites', requireAuth([...ADMIN_ROLES]), async (req, res) => {
   const parsed = z
     .object({
       websiteUrl: z.string().url(),
       merchantName: z.string().min(2).optional(),
-      apiSecret: z.string().min(8),
+      apiKey: z.string().min(4).optional(),
+      apiSecret: z.string().min(8).optional(),
       webhookSecret: z.string().min(8).optional(),
+      authorizationGrantCode: z.string().min(4).optional(),
       connectionMode: z.enum(['MULTI_TENANT_HUB', 'SDK_STANDARD', 'CUSTOM_AI_MAPPED']).optional(),
-      platformRuntime: z.enum(['node-express', 'nextjs', 'laravel', 'pos-bridge', 'custom']).optional(),
+      platformRuntime: z.enum(['khana-khajana-hub', 'node-express', 'nextjs', 'laravel', 'pos-bridge', 'custom']).optional(),
       tenantFilterIds: z.array(z.string()).optional(),
       syncIntervalMinutes: z.number().int().min(1).max(1440).optional(),
       rateLimitPerMinute: z.number().int().min(10).max(5000).optional(),
@@ -114,13 +122,65 @@ rasviyoConnectRouter.post('/admin/connect/websites', requireAuth([...ADMIN_ROLES
       rasviyoPublicBaseUrl: `${req.protocol}://${req.get('host')}`,
     });
     let syncSummary: unknown = null;
+    let testSummary: unknown = null;
     if (parsed.data.autoSync) {
       syncSummary = await syncWebsiteConnection(website.id, { actorId: req.user!.id });
     }
     if (parsed.data.autoPublish) {
+      testSummary = await testWebsiteIntegration(website.id, req.user!.id);
       setWebsitePublished(website.id, true, req.user!.id);
     }
-    return ok(req, res, { website: sanitizeWebsite(website), syncSummary }, 201);
+    return ok(req, res, { website: sanitizeWebsite(website), syncSummary, testSummary }, 201);
+  } catch (err) {
+    return handleConnectError(req, res, err);
+  }
+});
+
+/** Inspect non-sensitive credential metadata (API Key ID, version, AES-256-GCM status — NEVER plaintext secrets) */
+rasviyoConnectRouter.get('/admin/connect/websites/:id/credentials', requireAuth([...ADMIN_ROLES]), (req, res) => {
+  try {
+    return ok(req, res, getWebsiteCredentialMetadata(String(req.params.id)));
+  } catch (err) {
+    return handleConnectError(req, res, err);
+  }
+});
+
+/** Rotate 256-bit API & Webhook credentials on both Rasviyo and compatible restaurant website */
+rasviyoConnectRouter.post('/admin/connect/websites/:id/credentials/rotate', requireAuth([...ADMIN_ROLES]), async (req, res) => {
+  const parsed = z
+    .object({
+      providerIssuedApiKey: z.string().min(4).optional(),
+      providerIssuedApiSecret: z.string().min(8).optional(),
+    })
+    .safeParse(req.body ?? {});
+  if (!parsed.success) {
+    return fail(req, res, 400, 'INVALID_ROTATION', parsed.error.issues.map((i) => i.message).join('; '));
+  }
+  try {
+    const result = await rotateWebsiteCredentials({
+      websiteId: String(req.params.id),
+      providerIssuedApiKey: parsed.data.providerIssuedApiKey,
+      providerIssuedApiSecret: parsed.data.providerIssuedApiSecret,
+      actorId: req.user!.id,
+      actorRole: req.user!.roles[0] ?? 'SUPER_ADMIN',
+    });
+    return ok(req, res, result);
+  } catch (err) {
+    return handleConnectError(req, res, err);
+  }
+});
+
+/** Revoke credentials on both Rasviyo and compatible restaurant website and pause immediately */
+rasviyoConnectRouter.post('/admin/connect/websites/:id/credentials/revoke', requireAuth([...ADMIN_ROLES]), async (req, res) => {
+  const reason = String(req.body?.reason ?? 'Revoked by Super Admin');
+  try {
+    const result = await revokeWebsiteCredentials({
+      websiteId: String(req.params.id),
+      reason,
+      actorId: req.user!.id,
+      actorRole: req.user!.roles[0] ?? 'SUPER_ADMIN',
+    });
+    return ok(req, res, result);
   } catch (err) {
     return handleConnectError(req, res, err);
   }
@@ -203,9 +263,21 @@ rasviyoConnectRouter.get('/admin/connect/audit', requireAuth([...ADMIN_ROLES]), 
   return ok(req, res, logs.slice(0, 100));
 });
 
-// ==================== 2. AI-ASSISTED ONBOARDING, MAPPING & ERROR DIAGNOSIS ====================
+/** Issue a one-time merchant pairing grant code for our own Khana Khajana Multi-Tenant Hub (Requirement 8) */
+rasviyoConnectRouter.post('/admin/connect/khana-khajana/pairing-code', requireAuth([...ADMIN_ROLES]), (req, res) => {
+  const pairing = issueKhanaKhajanaPairingCode();
+  recordConnectAudit(req.user!.id, req.user!.roles[0] ?? 'SUPER_ADMIN', 'KHANA_KHAJANA_PAIRING_ISSUED', `Issued one-time Khana Khajana pairing code (expires ${pairing.expiresAt})`);
+  return ok(req, res, pairing, 201);
+});
 
-rasviyoConnectRouter.post('/admin/connect/ai/analyze-docs', requireAuth([...ADMIN_ROLES]), (req, res) => {
+// ==================== 2. AI-ASSISTED ONBOARDING, MAPPING, ADAPTER GENERATION & DIAGNOSIS ====================
+
+/** Safe server-side .env AI configuration status (NEVER returns AI_API_KEY) */
+rasviyoConnectRouter.get('/admin/connect/ai/config', requireAuth([...ADMIN_ROLES]), (req, res) => {
+  return ok(req, res, getAiProviderStatus());
+});
+
+rasviyoConnectRouter.post('/admin/connect/ai/analyze-docs', requireAuth([...ADMIN_ROLES]), async (req, res) => {
   const parsed = z
     .object({
       websiteUrl: z.string().url(),
@@ -213,16 +285,17 @@ rasviyoConnectRouter.post('/admin/connect/ai/analyze-docs', requireAuth([...ADMI
       openApiSpec: z.union([z.string(), z.record(z.unknown())]).optional(),
       sampleEndpoints: z.array(z.string()).optional(),
       authDescription: z.string().optional(),
+      detectedTechnology: z.string().optional(),
     })
     .safeParse(req.body);
   if (!parsed.success) return fail(req, res, 400, 'INVALID_INPUT', 'Provide websiteUrl, merchantName, and authorized API docs or sample endpoints.');
-  const result = analyzeAuthorizedApiDocs(parsed.data);
+  const result = await analyzeAuthorizedApiDocs(parsed.data);
   connectStore.aiSessions.unshift({ id: result.sessionId, websiteId: null, type: 'ONBOARDING_DOCS', result, createdAt: result.analyzedAt });
-  recordConnectAudit(req.user!.id, req.user!.roles[0] ?? 'SUPER_ADMIN', 'AI_ONBOARDING_ANALYZED', `Analyzed API docs for ${parsed.data.merchantName} (readiness ${result.readinessScore}%)`);
+  recordConnectAudit(req.user!.id, req.user!.roles[0] ?? 'SUPER_ADMIN', 'AI_ONBOARDING_ANALYZED', `Analyzed API docs for ${parsed.data.merchantName} (readiness ${result.readinessScore}%, provider=${result.aiProvider})`);
   return ok(req, res, result);
 });
 
-rasviyoConnectRouter.post('/admin/connect/ai/suggest-mappings', requireAuth([...ADMIN_ROLES]), (req, res) => {
+rasviyoConnectRouter.post('/admin/connect/ai/suggest-mappings', requireAuth([...ADMIN_ROLES]), async (req, res) => {
   const parsed = z
     .object({
       entityType: z.enum(['MENU_ITEM', 'RESTAURANT', 'BRANCH', 'ORDER']),
@@ -230,12 +303,30 @@ rasviyoConnectRouter.post('/admin/connect/ai/suggest-mappings', requireAuth([...
     })
     .safeParse(req.body);
   if (!parsed.success) return fail(req, res, 400, 'INVALID_INPUT', 'Provide entityType and samplePayload JSON object.');
-  const result = suggestFieldMappings(parsed.data);
+  const result = await suggestFieldMappings(parsed.data);
   connectStore.aiSessions.unshift({ id: result.sessionId, websiteId: null, type: 'FIELD_MAPPING', result, createdAt: result.generatedAt });
   return ok(req, res, result);
 });
 
-rasviyoConnectRouter.post('/admin/connect/ai/diagnose-error', requireAuth([...ADMIN_ROLES]), (req, res) => {
+rasviyoConnectRouter.post('/admin/connect/ai/generate-adapter', requireAuth([...ADMIN_ROLES]), async (req, res) => {
+  const parsed = z
+    .object({
+      websiteUrl: z.string().url(),
+      merchantName: z.string().min(2),
+      targetRuntime: z.enum(['node-express', 'nextjs', 'laravel']).default('node-express'),
+      inferredAuthMethod: z.enum(['HMAC_SIGNED', 'OAUTH2_CLIENT_CREDENTIALS', 'BEARER_TOKEN', 'API_KEY']).optional(),
+      endpoints: z.record(z.string().optional()).optional(),
+      isOwnInfrastructure: z.boolean().optional(),
+    })
+    .safeParse(req.body);
+  if (!parsed.success) return fail(req, res, 400, 'INVALID_INPUT', 'Provide websiteUrl, merchantName, and targetRuntime (node-express, nextjs, or laravel).');
+  const result = await generateIntegrationAdapter(parsed.data);
+  connectStore.aiSessions.unshift({ id: result.sessionId, websiteId: null, type: 'ADAPTER_GENERATION', result, createdAt: result.generatedAt });
+  recordConnectAudit(req.user!.id, req.user!.roles[0] ?? 'SUPER_ADMIN', 'AI_ADAPTER_GENERATED', `Generated ${result.targetRuntime} adapter (${result.fileName}) for ${parsed.data.merchantName} for developer review`);
+  return ok(req, res, result);
+});
+
+rasviyoConnectRouter.post('/admin/connect/ai/diagnose-error', requireAuth([...ADMIN_ROLES]), async (req, res) => {
   const parsed = z
     .object({
       errorCode: z.string().optional(),
@@ -246,7 +337,7 @@ rasviyoConnectRouter.post('/admin/connect/ai/diagnose-error', requireAuth([...AD
     })
     .safeParse(req.body);
   if (!parsed.success) return fail(req, res, 400, 'INVALID_INPUT', 'Provide error message to diagnose.');
-  const result = diagnoseIntegrationError(parsed.data);
+  const result = await diagnoseIntegrationError(parsed.data);
   connectStore.aiSessions.unshift({ id: result.sessionId, websiteId: null, type: 'ERROR_DIAGNOSIS', result, createdAt: result.diagnosedAt });
   return ok(req, res, result);
 });

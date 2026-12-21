@@ -76,9 +76,13 @@ class RasviyoConnectController extends Controller
                 'deliveryTracking' => true,
                 'webhooks' => true,
                 'multiTenantFiltering' => (bool) config('services.rasviyo_connect.multi_tenant', false),
+                'autoCredentialProvisioning' => true,
             ],
             'endpoints' => [
                 'health' => '/api/rasviyo-connect/health',
+                'authorize' => '/api/rasviyo-connect/authorize',
+                'credentialRotate' => '/api/rasviyo-connect/credentials/rotate',
+                'credentialRevoke' => '/api/rasviyo-connect/credentials/revoke',
                 'catalog' => '/api/rasviyo-connect/catalog',
                 'quote' => '/api/rasviyo-connect/quote',
                 'orders' => '/api/rasviyo-connect/orders',

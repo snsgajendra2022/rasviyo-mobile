@@ -12,14 +12,17 @@ import {
 import { createApp } from '../src/app.js';
 import { totpCodeForCounter } from '../src/domain/mfa.js';
 import { connectStore } from '../src/domain/rasviyoConnect.js';
-import { decryptSecret } from '../src/domain/secrets.js';
+import { decryptSecret, inspectEncryptedEnvelope } from '../src/domain/secrets.js';
 import { db, SUPER_ADMIN_ID } from '../src/store/db.js';
 import { platformDb } from '../src/store/platformDb.js';
 
 interface MockWebsiteState {
   server: http.Server;
   url: string;
-  secret: string;
+  secret?: string;
+  grantCode?: string;
+  getCredentialState: () => { apiKey?: string; keyVersion: number; revoked: boolean; webhookCallbackUrl?: string; provisionedAt?: string; rotatedAt?: string; revokedAt?: string };
+  getActiveWebhookSecret: () => string;
   posTickets: { order: ConnectOrderRequest; res: ConnectOrderResponse }[];
   kdsTickets: { order: ConnectOrderRequest; res: ConnectOrderResponse }[];
   orders: Map<string, { status: string; req: ConnectOrderRequest; res: ConnectOrderResponse }>;
@@ -32,14 +35,16 @@ interface MockWebsiteState {
 function startRestaurantSdkServer(config: {
   merchantName: string;
   mode: 'SINGLE_TENANT' | 'MULTI_TENANT_HUB';
-  secret: string;
+  secret?: string;
+  authorizationGrantCode?: string;
   cityName: string;
   stateName: string;
   pinCode: string;
   tenants?: { tenantId: string; name: string; cityName: string; pinCode: string; itemId: string; itemName: string }[];
 }): Promise<MockWebsiteState> {
-  const state: Omit<MockWebsiteState, 'server' | 'url'> = {
+  const state: Omit<MockWebsiteState, 'server' | 'url' | 'getCredentialState' | 'getActiveWebhookSecret'> = {
     secret: config.secret,
+    grantCode: config.authorizationGrantCode,
     posTickets: [],
     kdsTickets: [],
     orders: new Map(),
@@ -59,6 +64,7 @@ function startRestaurantSdkServer(config: {
     platformType: config.mode === 'MULTI_TENANT_HUB' ? 'nextjs' : 'node-express',
     mode: config.mode,
     apiSecret: config.secret,
+    authorizationGrantCode: config.authorizationGrantCode,
     listTenants: async () =>
       (config.tenants ?? []).map((t) => ({ tenantId: t.tenantId, name: t.name, domain: `${t.tenantId}.local`, active: true })),
     getCatalog: async ({ tenantId }): Promise<ConnectCatalogPayload> => {
@@ -273,7 +279,14 @@ function startRestaurantSdkServer(config: {
       const addr = server.address();
       if (!addr || typeof addr === 'string') throw new Error('Failed to bind mock website');
       boundUrl = `http://127.0.0.1:${addr.port}`;
-      resolve(Object.assign(state, { server, url: boundUrl }));
+      resolve(
+        Object.assign(state, {
+          server,
+          url: boundUrl,
+          getCredentialState: handler.getCredentialState,
+          getActiveWebhookSecret: handler.getActiveWebhookSecret,
+        })
+      );
     });
   });
 }
@@ -320,7 +333,6 @@ before(async () => {
   hubSite = await startRestaurantSdkServer({
     merchantName: 'Royal Kitchen Multi-Tenant Hub',
     mode: 'MULTI_TENANT_HUB',
-    secret: 'hub_secret_key_2026_strong',
     cityName: 'Gwalior',
     stateName: 'Madhya Pradesh',
     pinCode: '474002',
@@ -333,7 +345,6 @@ before(async () => {
   bistroSite = await startRestaurantSdkServer({
     merchantName: 'Bombay Bistro Express',
     mode: 'SINGLE_TENANT',
-    secret: 'bistro_secret_key_2026_strong',
     cityName: 'Mumbai',
     stateName: 'Maharashtra',
     pinCode: '400001',
@@ -396,20 +407,26 @@ describe('Rasviyo Connect — Universal Restaurant Website Integration Engine', 
     assert.equal(discBistro.body.data.compatible, true);
     assert.equal(discBistro.body.data.connectionMode, 'SDK_STANDARD');
 
-    // Step 3: Authorize both websites
+    // Step 3: Authorize both websites with ZERO manual API keys/secrets (automatic 256-bit credential generation)
     const authHub = await api('POST', '/api/v1/admin/connect/websites', {
       token: superAdminToken,
-      body: { websiteUrl: hubSite.url, apiSecret: hubSite.secret },
+      body: { websiteUrl: hubSite.url },
     });
     assert.equal(authHub.status, 201);
     const hubId = authHub.body.data.website.id as string;
+    assert.equal(authHub.body.data.website.credentialSource, 'AUTO_GENERATED');
+    assert.equal(authHub.body.data.website.encryptionAlgorithm, 'AES-256-GCM');
+    assert.ok(String(authHub.body.data.website.apiKey).startsWith('rsv_live_'));
+    assert.equal(hubSite.getCredentialState().apiKey, authHub.body.data.website.apiKey);
 
     const authBistro = await api('POST', '/api/v1/admin/connect/websites', {
       token: superAdminToken,
-      body: { websiteUrl: bistroSite.url, apiSecret: bistroSite.secret },
+      body: { websiteUrl: bistroSite.url },
     });
     assert.equal(authBistro.status, 201);
     const bistroId = authBistro.body.data.website.id as string;
+    assert.equal(authBistro.body.data.website.credentialSource, 'AUTO_GENERATED');
+    assert.equal(bistroSite.getCredentialState().apiKey, authBistro.body.data.website.apiKey);
 
     // Step 4: Auto-Sync (Hub syncs 2 independent tenant brands via 1 connection; Bistro syncs 1 brand)
     const syncHub = await api('POST', `/api/v1/admin/connect/websites/${hubId}/sync`, { token: superAdminToken });
@@ -490,10 +507,11 @@ describe('Rasviyo Connect — Universal Restaurant Website Integration Engine', 
   it('rejects stale prices & out-of-stock items while auto-refreshing Rasviyo catalog, handles real-time HMAC webhooks, cancellation, and upstream API failure refunds', async () => {
     const auth = await api('POST', '/api/v1/admin/connect/websites', {
       token: superAdminToken,
-      body: { websiteUrl: bistroSite.url, apiSecret: bistroSite.secret, autoSync: true, autoPublish: true },
+      body: { websiteUrl: bistroSite.url, autoSync: true, autoPublish: true },
     });
+    assert.equal(auth.status, 201);
     const websiteId = auth.body.data.website.id as string;
-    const rawWebhookSecret = decryptSecret(connectStore.websites.get(websiteId)!.webhookSecretEnc);
+    const rawWebhookSecret = bistroSite.getActiveWebhookSecret();
     const catalog = await api('GET', '/api/v1/connect/catalog?pinCode=400001');
     const offerId = catalog.body.data.items[0].offerId as string;
 
@@ -649,5 +667,305 @@ describe('Rasviyo Connect — Universal Restaurant Website Integration Engine', 
     assert.equal(aiDiag.status, 200);
     assert.equal(aiDiag.body.data.category, 'STALE_PRICE');
     assert.equal(aiDiag.body.data.safeToAutoRetry, false);
+  });
+
+  it('auto-generates 256-bit AES-256-GCM credentials via one-time grant code, never leaks secrets, rotates atomically on both systems, revokes cleanly, and encrypts third-party provider secrets', async () => {
+    const grantSite = await startRestaurantSdkServer({
+      merchantName: 'Grant Protected Tandoor',
+      mode: 'SINGLE_TENANT',
+      authorizationGrantCode: 'PAIR-2026-SECURE-9911',
+      cityName: 'Jaipur',
+      stateName: 'Rajasthan',
+      pinCode: '302001',
+    });
+
+    try {
+      // 1. Wrong grant code is rejected by restaurant authorization endpoint (403 Forbidden)
+      const badAuth = await api('POST', '/api/v1/admin/connect/websites', {
+        token: superAdminToken,
+        body: { websiteUrl: grantSite.url, authorizationGrantCode: 'WRONG-CODE' },
+      });
+      assert.equal(badAuth.status, 403);
+
+      // 2. Valid one-time grant code auto-generates unique API key + 256-bit secrets & establishes on BOTH systems
+      const goodAuth = await api('POST', '/api/v1/admin/connect/websites', {
+        token: superAdminToken,
+        body: { websiteUrl: grantSite.url, authorizationGrantCode: 'PAIR-2026-SECURE-9911', autoSync: true },
+      });
+      assert.equal(goodAuth.status, 201);
+      const siteId = goodAuth.body.data.website.id as string;
+      const stored = connectStore.websites.get(siteId)!;
+
+      // Verify 256-bit cryptographic strength (64 hex chars = 32 bytes = 256 bits)
+      const rawApiSecretV1 = decryptSecret(stored.apiSecretEnc);
+      const rawWebhookSecretV1 = decryptSecret(stored.webhookSecretEnc);
+      assert.match(rawApiSecretV1, /^[0-9a-f]{64}$/);
+      assert.match(rawWebhookSecretV1, /^whsec_[0-9a-f]{64}$/);
+      assert.equal(grantSite.getActiveWebhookSecret(), rawWebhookSecretV1);
+      assert.equal(grantSite.getCredentialState().apiKey, stored.apiKey);
+
+      // Verify AES-256-GCM envelope has unique 96-bit IV (24 hex chars) & 128-bit authTag (32 hex chars) per secret
+      const envApi = inspectEncryptedEnvelope(stored.apiSecretEnc);
+      const envWh = inspectEncryptedEnvelope(stored.webhookSecretEnc);
+      assert.equal(envApi.algorithm, 'aes-256-gcm');
+      assert.equal(envApi.ivHexLength, 24);
+      assert.equal(envApi.authTagHexLength, 32);
+      assert.notEqual(stored.apiSecretEnc.split(':')[2], stored.webhookSecretEnc.split(':')[2]);
+
+      // Verify NO plaintext secret is ever exposed in authorize, list, or credential metadata responses
+      const credMeta = await api('GET', `/api/v1/admin/connect/websites/${siteId}/credentials`, { token: superAdminToken });
+      assert.equal(credMeta.status, 200);
+      assert.equal(credMeta.body.data.encryption.algorithm, 'aes-256-gcm');
+      assert.equal(credMeta.body.data.encryption.ivHexLength, 24);
+      assert.equal(credMeta.body.data.encryption.authTagHexLength, 32);
+      const serializedResponses = JSON.stringify([goodAuth.body, credMeta.body]);
+      assert.equal(serializedResponses.includes(rawApiSecretV1), false);
+      assert.equal(serializedResponses.includes(rawWebhookSecretV1), false);
+
+      // 3. Replaying the same one-time grant code is rejected (403 Forbidden)
+      const replayAuth = await api('POST', '/api/v1/admin/connect/websites', {
+        token: superAdminToken,
+        body: { websiteUrl: grantSite.url, authorizationGrantCode: 'PAIR-2026-SECURE-9911' },
+      });
+      assert.equal(replayAuth.status, 403);
+
+      // 4. Connection test passes with v1 auto-generated credentials
+      const testV1 = await api('POST', `/api/v1/admin/connect/websites/${siteId}/test`, { token: superAdminToken });
+      assert.equal(testV1.status, 200);
+      assert.equal(testV1.body.data.passed, true);
+
+      // 5. Dual-system Credential Rotation -> v2 on both Rasviyo & restaurant website
+      const rotated = await api('POST', `/api/v1/admin/connect/websites/${siteId}/credentials/rotate`, { token: superAdminToken });
+      assert.equal(rotated.status, 200);
+      assert.equal(rotated.body.data.keyVersion, 2);
+      assert.notEqual(rotated.body.data.apiKey, goodAuth.body.data.website.apiKey);
+      assert.equal(grantSite.getCredentialState().keyVersion, 2);
+      assert.equal(grantSite.getCredentialState().apiKey, rotated.body.data.apiKey);
+
+      const rawApiSecretV2 = decryptSecret(connectStore.websites.get(siteId)!.apiSecretEnc);
+      const rawWebhookSecretV2 = decryptSecret(connectStore.websites.get(siteId)!.webhookSecretEnc);
+      assert.notEqual(rawApiSecretV2, rawApiSecretV1);
+      assert.notEqual(rawWebhookSecretV2, rawWebhookSecretV1);
+      assert.equal(JSON.stringify(rotated.body).includes(rawApiSecretV2), false);
+
+      // Old webhook secret fails after rotation; new v2 webhook secret succeeds
+      const oldWh = await emitRasviyoWebhook({
+        rasviyoWebhookUrl: `${rasviyoBaseUrl}/api/v1/connect/webhooks/${siteId}`,
+        webhookSecret: rawWebhookSecretV1,
+        event: 'menu.availability.updated',
+        payload: { externalItemId: 'item_pav_bhaji', available: true, stockCount: 5 },
+      });
+      assert.equal(oldWh.status, 401);
+
+      const newWh = await emitRasviyoWebhook({
+        rasviyoWebhookUrl: `${rasviyoBaseUrl}/api/v1/connect/webhooks/${siteId}`,
+        webhookSecret: rawWebhookSecretV2,
+        event: 'menu.availability.updated',
+        payload: { externalItemId: 'item_pav_bhaji', available: true, stockCount: 5 },
+      });
+      assert.equal(newWh.status, 200);
+
+      // Connection test passes with rotated v2 credentials
+      const testV2 = await api('POST', `/api/v1/admin/connect/websites/${siteId}/test`, { token: superAdminToken });
+      assert.equal(testV2.status, 200);
+      assert.equal(testV2.body.data.passed, true);
+
+      // 6. Dual-system Credential Revocation -> immediately blocks sync, test, and webhooks
+      const revoked = await api('POST', `/api/v1/admin/connect/websites/${siteId}/credentials/revoke`, {
+        token: superAdminToken,
+        body: { reason: 'Security drill revocation' },
+      });
+      assert.equal(revoked.status, 200);
+      assert.equal(revoked.body.data.credentialStatus, 'REVOKED');
+      assert.equal(grantSite.getCredentialState().revoked, true);
+
+      const syncAfterRevoke = await api('POST', `/api/v1/admin/connect/websites/${siteId}/sync`, { token: superAdminToken });
+      assert.equal(syncAfterRevoke.status, 401);
+
+      const whAfterRevoke = await emitRasviyoWebhook({
+        rasviyoWebhookUrl: `${rasviyoBaseUrl}/api/v1/connect/webhooks/${siteId}`,
+        webhookSecret: rawWebhookSecretV2,
+        event: 'menu.availability.updated',
+        payload: { externalItemId: 'item_pav_bhaji', available: true, stockCount: 5 },
+      });
+      assert.equal(whAfterRevoke.status, 401);
+
+      // 7. Third-party integration accepts provider-issued credentials and encrypts automatically
+      const providerAuth = await api('POST', '/api/v1/admin/connect/websites', {
+        token: superAdminToken,
+        body: {
+          websiteUrl: incompatibleSite.url,
+          merchantName: 'Third-Party POS Provider',
+          connectionMode: 'CUSTOM_AI_MAPPED',
+          apiKey: 'provider_client_9981',
+          apiSecret: 'provider_issued_secret_xyz_9981',
+        },
+      });
+      assert.equal(providerAuth.status, 201);
+      assert.equal(providerAuth.body.data.website.credentialSource, 'PROVIDER_ISSUED');
+      assert.equal(providerAuth.body.data.website.apiKey, 'provider_client_9981');
+      assert.equal(JSON.stringify(providerAuth.body).includes('provider_issued_secret_xyz_9981'), false);
+      const provStored = connectStore.websites.get(providerAuth.body.data.website.id)!;
+      assert.equal(decryptSecret(provStored.apiSecretEnc), 'provider_issued_secret_xyz_9981');
+      assert.equal(inspectEncryptedEnvelope(provStored.apiSecretEnc).algorithm, 'aes-256-gcm');
+
+      // 8. Verify complete credential audit trail in connectStore.auditLog (and verify zero secret leakage in audit logs)
+      const auditActions = connectStore.auditLog.map((a) => a.action);
+      assert.ok(auditActions.includes('CONNECT_CREDENTIALS_AUTO_PROVISIONED'));
+      assert.ok(auditActions.includes('CONNECT_WEBSITE_AUTHORIZED'));
+      assert.ok(auditActions.includes('CONNECT_CREDENTIALS_ROTATED'));
+      assert.ok(auditActions.includes('CONNECT_CREDENTIALS_REVOKED'));
+      assert.ok(auditActions.includes('CONNECT_WEBSITE_TESTED'));
+      const serializedAudits = JSON.stringify(connectStore.auditLog);
+      assert.equal(serializedAudits.includes(rawApiSecretV1), false);
+      assert.equal(serializedAudits.includes(rawApiSecretV2), false);
+      assert.equal(serializedAudits.includes(rawWebhookSecretV1), false);
+      assert.equal(serializedAudits.includes(rawWebhookSecretV2), false);
+      assert.equal(serializedAudits.includes('provider_issued_secret_xyz_9981'), false);
+    } finally {
+      grantSite.server.close();
+    }
+  });
+
+  it('auto-detects native Khana Khajana Multi-Tenant Hub, enforces verification before activation, routes orders to POS with signed status webhooks back, blocks fake third-party creds, and generates reviewable AI adapters', async () => {
+    // 1. Discover our own Khana Khajana backend directly via /.well-known/rasviyo-connect.json
+    const discKk = await api('POST', '/api/v1/admin/connect/discover', {
+      token: superAdminToken,
+      body: { websiteUrl: rasviyoBaseUrl },
+    });
+    assert.equal(discKk.status, 200);
+    assert.equal(discKk.body.data.compatible, true);
+    assert.equal(discKk.body.data.connectionMode, 'MULTI_TENANT_HUB');
+    assert.equal(discKk.body.data.isOwnInfrastructure, true);
+    assert.equal(discKk.body.data.recommendedPath, 'CENTRALIZED_MULTI_TENANT_HUB');
+    assert.ok(String(discKk.body.data.detectedTechnology).includes('Khana Khajana'));
+    assert.equal(discKk.body.data.missingCapabilities.length, 0);
+    assert.ok(discKk.body.data.detectedCapabilities.includes('RASVIYO_CONNECT_DISCOVERY_MANIFEST'));
+    assert.ok(discKk.body.data.detectedCapabilities.includes('AUTHORIZED_CATALOG_API'));
+    assert.ok(discKk.body.data.detectedCapabilities.includes('LIVE_QUOTE_VERIFICATION'));
+    assert.ok(discKk.body.data.detectedCapabilities.includes('IDEMPOTENT_ORDER_API'));
+    assert.ok(discKk.body.data.detectedCapabilities.includes('SIGNED_WEBHOOKS'));
+
+    // 2. Issue one-time merchant pairing grant code & authorize with ZERO manual merchant name or API secret
+    const pair = await api('POST', '/api/v1/admin/connect/khana-khajana/pairing-code', { token: superAdminToken });
+    assert.equal(pair.status, 201);
+    assert.ok(String(pair.body.data.grantCode).startsWith('KK-PAIR-'));
+
+    const authKk = await api('POST', '/api/v1/admin/connect/websites', {
+      token: superAdminToken,
+      body: { websiteUrl: rasviyoBaseUrl, authorizationGrantCode: pair.body.data.grantCode },
+    });
+    assert.equal(authKk.status, 201);
+    const kkSiteId = authKk.body.data.website.id as string;
+    assert.equal(authKk.body.data.website.credentialSource, 'AUTO_GENERATED');
+    assert.equal(authKk.body.data.website.brandProfile.brandName, 'Khana Khajana');
+
+    // 3. Requirement 40: NEVER allow activation/connected status before catalog & order connectivity are verified
+    const prematurePub = await api('POST', `/api/v1/admin/connect/websites/${kkSiteId}/publish`, {
+      token: superAdminToken,
+      body: { published: true },
+    });
+    assert.equal(prematurePub.status, 422);
+    assert.equal(prematurePub.body.error.code, 'VERIFICATION_REQUIRED');
+
+    // 4. Sync all Khana Khajana outlets & menus + auto-populate brandProfile address/city/branches
+    const syncKk = await api('POST', `/api/v1/admin/connect/websites/${kkSiteId}/sync`, { token: superAdminToken });
+    assert.equal(syncKk.status, 200);
+    assert.ok(syncKk.body.data.restaurantsSynced >= 1);
+    assert.ok(syncKk.body.data.itemsSynced >= 1);
+
+    // 5. Run live Connection Test (verifies health, catalog access, quote, order connectivity)
+    const testKk = await api('POST', `/api/v1/admin/connect/websites/${kkSiteId}/test`, { token: superAdminToken });
+    assert.equal(testKk.status, 200);
+    assert.equal(testKk.body.data.passed, true);
+    assert.equal(testKk.body.data.catalogCheck.ok, true);
+    assert.equal(testKk.body.data.orderConnectivityCheck.ok, true);
+
+    // 6. Now Activate Live succeeds!
+    const pubKk = await api('POST', `/api/v1/admin/connect/websites/${kkSiteId}/publish`, {
+      token: superAdminToken,
+      body: { published: true },
+    });
+    assert.equal(pubKk.status, 200);
+    assert.equal(pubKk.body.data.website.published, true);
+    assert.ok(pubKk.body.data.website.brandProfile.city);
+
+    // 7. Complete customer ordering workflow through Rasviyo -> Khana Khajana POS -> Partner Accept -> Signed Webhook back to Rasviyo
+    const cat = await api('GET', `/api/v1/connect/catalog?websiteId=${kkSiteId}`);
+    assert.equal(cat.status, 200);
+    assert.ok(cat.body.data.items.length >= 1);
+    const firstOffer = cat.body.data.items[0];
+
+    const ord = await api('POST', '/api/v1/connect/orders', {
+      userId: 'u_cust_1',
+      headers: { 'idempotency-key': 'idem-kk-e2e-001' },
+      body: {
+        pinCode: firstOffer.pinCode || '474002',
+        fulfillmentMode: 'DELIVERY',
+        paymentMethod: 'UPI',
+        paymentReference: 'UPI-KK-E2E-1',
+        lines: [{ offerId: firstOffer.offerId, quantity: 1, expectedUnitPriceMinor: firstOffer.discountedPriceMinor }],
+      },
+    });
+    assert.equal(ord.status, 201);
+    const kkOrderId = ord.body.data.order.externalOrderId as string;
+    const rasviyoOrderId = ord.body.data.order.id as string;
+    assert.ok(db.orders.has(kkOrderId), 'Order must exist in Khana Khajana POS db.orders');
+
+    // Partner POS accepts order -> triggers signed order.status.updated webhook back to Rasviyo
+    const partnerOwner = Array.from(db.users.values()).find((u) => u.roles.includes('PARTNER_OWNER'))!;
+    const kkOrderRec = db.orders.get(kkOrderId)!;
+    if (!partnerOwner.outletIds.includes(kkOrderRec.outletId)) {
+      partnerOwner.outletIds.push(kkOrderRec.outletId);
+    }
+    const acc = await api('POST', `/api/v1/partner/orders/${kkOrderId}/accept`, {
+      userId: partnerOwner.id,
+      body: { estimatedPrepMin: 15, estimatedPrepMax: 20 },
+    });
+    assert.equal(acc.status, 200);
+
+    // Wait briefly for async signed webhook callback to settle, then verify Rasviyo order synced to ACCEPTED
+    await new Promise((r) => setTimeout(r, 80));
+    const syncedOrd = await api('GET', `/api/v1/connect/orders/${rasviyoOrderId}`, { userId: 'u_cust_1' });
+    assert.equal(syncedOrd.status, 200);
+    assert.equal(syncedOrd.body.data.order.status, 'ACCEPTED');
+
+    // 8. Requirement 30 & 31: Reject third-party integration without provider-issued credentials (never generate fake creds)
+    const fakeThirdParty = await api('POST', '/api/v1/admin/connect/websites', {
+      token: superAdminToken,
+      body: { websiteUrl: incompatibleSite.url, merchantName: 'External POS', connectionMode: 'CUSTOM_AI_MAPPED' },
+    });
+    assert.equal(fakeThirdParty.status, 400);
+    assert.equal(fakeThirdParty.body.error.code, 'PROVIDER_CREDENTIALS_REQUIRED');
+
+    // 9. Verify .env AI config status (no key leakage) & AI Adapter Generation (Next.js + Laravel)
+    const aiCfg = await api('GET', '/api/v1/admin/connect/ai/config', { token: superAdminToken });
+    assert.equal(aiCfg.status, 200);
+    assert.equal('apiKey' in aiCfg.body.data, false);
+
+    const adpNext = await api('POST', '/api/v1/admin/connect/ai/generate-adapter', {
+      token: superAdminToken,
+      body: {
+        websiteUrl: incompatibleSite.url,
+        merchantName: 'External Bistro',
+        targetRuntime: 'nextjs',
+        endpoints: { menu: '/api/v2/dishes', quote: '/api/v2/quote', orderCreate: '/api/v2/orders' },
+      },
+    });
+    assert.equal(adpNext.status, 200);
+    assert.equal(adpNext.body.data.language, 'typescript');
+    assert.ok(String(adpNext.body.data.adapterCode).includes('createRasviyoConnectHandler'));
+
+    const adpLaravel = await api('POST', '/api/v1/admin/connect/ai/generate-adapter', {
+      token: superAdminToken,
+      body: {
+        websiteUrl: incompatibleSite.url,
+        merchantName: 'External Bistro',
+        targetRuntime: 'laravel',
+      },
+    });
+    assert.equal(adpLaravel.status, 200);
+    assert.equal(adpLaravel.body.data.language, 'php');
+    assert.ok(String(adpLaravel.body.data.adapterCode).includes('RasviyoConnectController'));
   });
 });

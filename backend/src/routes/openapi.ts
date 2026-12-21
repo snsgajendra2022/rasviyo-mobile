@@ -269,9 +269,33 @@ export const OPENAPI_SPEC = {
       },
       post: {
         tags: ['Rasviyo Connect — Universal Website Engine'],
-        summary: 'Authorize & register a restaurant website connection with AES-256-GCM encrypted credentials',
+        summary: 'Authorize & register a restaurant website connection (auto-generates unique API key + 256-bit secret for compatible SDKs, or encrypts provider-issued third-party credentials using AES-256-GCM)',
         security: [{ BearerAuth: [] }],
-        responses: { '201': { description: 'Website authorized and registered' } },
+        responses: { '201': { description: 'Website authorized and credentials established' } },
+      },
+    },
+    '/admin/connect/websites/{id}/credentials': {
+      get: {
+        tags: ['Rasviyo Connect — Universal Website Engine'],
+        summary: 'Inspect non-secret credential metadata (API key, keyVersion, status, AES-256-GCM IV/authTag diagnostics — never returns plaintext secrets)',
+        security: [{ BearerAuth: [] }],
+        responses: { '200': { description: 'Non-secret credential metadata' } },
+      },
+    },
+    '/admin/connect/websites/{id}/credentials/rotate': {
+      post: {
+        tags: ['Rasviyo Connect — Universal Website Engine'],
+        summary: 'Generate fresh 256-bit credentials, rotate atomically on both Rasviyo and the connected website, and log audit trail',
+        security: [{ BearerAuth: [] }],
+        responses: { '200': { description: 'Credentials rotated to next version' } },
+      },
+    },
+    '/admin/connect/websites/{id}/credentials/revoke': {
+      post: {
+        tags: ['Rasviyo Connect — Universal Website Engine'],
+        summary: 'Revoke credentials on both systems, immediately pause website & reject sync/orders/webhooks, and log audit trail',
+        security: [{ BearerAuth: [] }],
+        responses: { '200': { description: 'Credentials revoked' } },
       },
     },
     '/admin/connect/websites/{id}/sync': {
@@ -296,6 +320,30 @@ export const OPENAPI_SPEC = {
         summary: 'Publish or pause a connected restaurant website across Rasviyo Web & Mobile App',
         security: [{ BearerAuth: [] }],
         responses: { '200': { description: 'Updated publication state' } },
+      },
+    },
+    '/admin/connect/khana-khajana/pairing-code': {
+      post: {
+        tags: ['Rasviyo Connect — Universal Website Engine'],
+        summary: 'Generate a secure one-time merchant pairing grant code for the native Khana Khajana Multi-Tenant Hub',
+        security: [{ BearerAuth: [] }],
+        responses: { '201': { description: 'One-time pairing grant code' } },
+      },
+    },
+    '/admin/connect/ai/config': {
+      get: {
+        tags: ['Rasviyo Connect — AI Onboarding & Diagnostics'],
+        summary: 'Inspect server-side .env AI provider configuration status (never returns AI_API_KEY)',
+        security: [{ BearerAuth: [] }],
+        responses: { '200': { description: 'AI provider status' } },
+      },
+    },
+    '/admin/connect/ai/generate-adapter': {
+      post: {
+        tags: ['Rasviyo Connect — AI Onboarding & Diagnostics'],
+        summary: 'Generate a reviewable platform-specific integration adapter (Node.js/Express, Next.js, or Laravel PHP)',
+        security: [{ BearerAuth: [] }],
+        responses: { '200': { description: 'Generated adapter code and deployment notes for developer review' } },
       },
     },
     '/admin/connect/ai/analyze-docs': {

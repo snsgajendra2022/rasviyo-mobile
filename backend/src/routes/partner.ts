@@ -5,6 +5,7 @@ import { validateConnectorEndpoint } from '../domain/integrations.js';
 import { postRefundJournal } from '../domain/ledger.js';
 import { getBookedSeatsForSlot } from '../domain/reservations.js';
 import { transitionOrder, transitionReservation } from '../domain/stateMachines.js';
+import { emitKhanaKhajanaOrderStatusWebhook } from './khanaKhajanaConnect.js';
 import { fail, ok, recordAudit, requireAuth } from '../middleware/core.js';
 import { db } from '../store/db.js';
 
@@ -79,6 +80,9 @@ partnerRouter.post('/partner/orders/:id/accept', requireAuth([...PARTNER_ROLES])
       createdAt: new Date().toISOString(),
     });
   }
+  if (order.externalOrderId) {
+    emitKhanaKhajanaOrderStatusWebhook(order.id, 'ACCEPTED').catch(() => undefined);
+  }
   return ok(req, res, order);
 });
 
@@ -119,6 +123,9 @@ partnerRouter.post('/partner/orders/:id/start-preparation', requireAuth([...PART
   }
   const tr = transitionOrder(order, 'PREPARING', req.user!.id, req.user!.roles[0], 'order.preparing');
   if (!tr.ok) return fail(req, res, 409, 'ORDER_STATE_CONFLICT', tr.error);
+  if (order.externalOrderId) {
+    emitKhanaKhajanaOrderStatusWebhook(order.id, 'PREPARING').catch(() => undefined);
+  }
   return ok(req, res, order);
 });
 
@@ -129,6 +136,9 @@ partnerRouter.post('/partner/orders/:id/ready', requireAuth([...PARTNER_ROLES]),
   }
   const tr = transitionOrder(order, 'READY_FOR_PICKUP', req.user!.id, req.user!.roles[0], 'order.ready');
   if (!tr.ok) return fail(req, res, 409, 'ORDER_STATE_CONFLICT', tr.error);
+  if (order.externalOrderId) {
+    emitKhanaKhajanaOrderStatusWebhook(order.id, 'READY_FOR_PICKUP').catch(() => undefined);
+  }
   return ok(req, res, order);
 });
 
