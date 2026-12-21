@@ -129,7 +129,7 @@ export const SEED_PLATFORMS: ConnectedPlatform[] = [
     orderingModel: 'DIRECT',
     isSandbox: false,
     status: 'ACTIVE',
-    description: 'Zero-markup direct restaurant ordering fulfilled via Rasviyo & Khana Khajana verified kitchens.',
+    description: 'Zero-markup direct restaurant ordering fulfilled via Rasviyo & Rasviyo verified kitchens.',
     supportedCities: ['Gwalior', 'Indore', 'Bhopal', 'Delhi NCR', 'Mumbai', 'Bengaluru'],
     avgEtaMinutes: 24,
     capabilities: {

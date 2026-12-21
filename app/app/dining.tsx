@@ -15,8 +15,8 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { apiRequest, createIdempotencyKey } from '../src/api';
 import { BottomNav, PrimaryButton, StatusBadge } from '../src/components/Ui';
-import type { Outlet } from '../src/context/AppContext';
-import { formatINR } from '../src/i18n';
+import { type Outlet, useApp } from '../src/context/AppContext';
+import { formatINR, t } from '../src/i18n';
 import { colors, radius } from '../src/theme';
 
 interface SlotInfo {
@@ -34,6 +34,7 @@ interface SlotInfo {
  */
 export default function Dining() {
   const router = useRouter();
+  const { locale } = useApp();
   const [venues, setVenues] = useState<Outlet[]>([]);
   const [partySize, setPartySize] = useState(2);
   const [date, setDate] = useState(() => new Date().toISOString().slice(0, 10));
@@ -60,7 +61,7 @@ export default function Dining() {
       );
       setSlots(data.slots);
     } catch (e: any) {
-      Alert.alert('Slots unavailable', e.message);
+      Alert.alert(t(locale, 'slotsUnavailable'), e.message);
     }
   };
 
@@ -100,7 +101,7 @@ export default function Dining() {
       setNotes('');
       router.push(`/reservation/${reservation.id}`);
     } catch (e: any) {
-      Alert.alert('Could not book table', e.message);
+      Alert.alert(t(locale, 'couldNotBookTable'), e.message);
     } finally {
       setSubmitting(false);
     }
@@ -109,12 +110,12 @@ export default function Dining() {
   return (
     <SafeAreaView style={s.safe}>
       <ScrollView contentContainerStyle={s.content}>
-        <Text style={s.title}>Dine-in & Tables</Text>
-        <Text style={s.subtitle}>Live table availability synced with connected restaurant calendars</Text>
+        <Text style={s.title}>{t(locale, 'diningTitle')}</Text>
+        <Text style={s.subtitle}>{t(locale, 'diningSubtitle')}</Text>
 
         {/* Party Size & Date Selector */}
         <View style={s.controlsCard}>
-          <Text style={s.label}>Guests</Text>
+          <Text style={s.label}>{t(locale, 'guestsLabel')}</Text>
           <View style={s.pills}>
             {[2, 4, 6, 8].map((n) => (
               <Pressable
@@ -122,12 +123,14 @@ export default function Dining() {
                 style={[s.pill, partySize === n && s.pillActive]}
                 onPress={() => setPartySize(n)}
               >
-                <Text style={[s.pillText, partySize === n && s.pillTextActive]}>{n} guests</Text>
+                <Text style={[s.pillText, partySize === n && s.pillTextActive]}>
+                  {t(locale, 'guestsCount', { count: n })}
+                </Text>
               </Pressable>
             ))}
           </View>
 
-          <Text style={[s.label, { marginTop: 12 }]}>Date (YYYY-MM-DD)</Text>
+          <Text style={[s.label, { marginTop: 12 }]}>{t(locale, 'dateLabel')}</Text>
           <TextInput
             value={date}
             onChangeText={setDate}
@@ -141,9 +144,9 @@ export default function Dining() {
             <Image source={{ uri: v.image }} style={s.img} />
             <View style={s.body}>
               <View style={s.row}>
-                <Text style={s.name}>{v.name}</Text>
+                <Text style={s.name}>{locale === 'hi' && v.nameHi ? v.nameHi : v.name}</Text>
                 <StatusBadge
-                  label={v.sourceClass === 'FIRST_PARTY_POS' ? 'Instant POS Confirm' : 'Merchant Confirm'}
+                  label={v.sourceClass === 'FIRST_PARTY_POS' ? t(locale, 'instantPosConfirm') : t(locale, 'merchantConfirm')}
                   tone={v.sourceClass === 'FIRST_PARTY_POS' ? 'success' : 'warning'}
                 />
               </View>
@@ -151,13 +154,16 @@ export default function Dining() {
                 {v.cuisines.join(' · ')} · {v.address}
               </Text>
               <Text style={s.meta}>
-                {v.avgCostForTwoMinor ? `Avg ${formatINR(v.avgCostForTwoMinor)} for two · ` : ''}
+                {v.avgCostForTwoMinor ? t(locale, 'avgForTwo', { amount: formatINR(v.avgCostForTwoMinor) }) : ''}
                 {v.depositRequiredMinor > 0
-                  ? `Refundable deposit ${formatINR(v.depositRequiredMinor)}`
-                  : 'No booking deposit'}
+                  ? t(locale, 'refundableDeposit', { amount: formatINR(v.depositRequiredMinor) })
+                  : t(locale, 'noBookingDeposit')}
               </Text>
               <View style={{ marginTop: 12 }}>
-                <PrimaryButton label={`Check live slots for ${partySize}`} onPress={() => openVenueSlots(v)} />
+                <PrimaryButton
+                  label={t(locale, 'checkLiveSlots', { count: partySize })}
+                  onPress={() => openVenueSlots(v)}
+                />
               </View>
             </View>
           </View>
@@ -169,16 +175,18 @@ export default function Dining() {
         <View style={s.modalBackdrop}>
           <View style={s.sheet}>
             <View style={s.row}>
-              <Text style={s.sheetTitle}>{selectedVenue?.name}</Text>
+              <Text style={s.sheetTitle}>
+                {selectedVenue && locale === 'hi' && selectedVenue.nameHi ? selectedVenue.nameHi : selectedVenue?.name}
+              </Text>
               <Pressable onPress={() => setSelectedVenue(null)}>
                 <Ionicons name="close" size={24} color={colors.ink} />
               </Pressable>
             </View>
             <Text style={s.meta}>
-              {date} · {partySize} guests · Asia/Kolkata
+              {date} · {t(locale, 'guestsCount', { count: partySize })} · Asia/Kolkata
             </Text>
 
-            <Text style={[s.label, { marginTop: 14 }]}>Available time slots</Text>
+            <Text style={[s.label, { marginTop: 14 }]}>{t(locale, 'availableTimeSlots')}</Text>
             <View style={s.slotGrid}>
               {slots.map((slot) => (
                 <Pressable
@@ -205,7 +213,7 @@ export default function Dining() {
                       selectedSlot?.slotId === slot.slotId && { color: '#EFE5F2' },
                     ]}
                   >
-                    {slot.bookable ? `${slot.availableSeats} seats left` : 'Full'}
+                    {slot.bookable ? t(locale, 'seatsLeft', { count: slot.availableSeats }) : t(locale, 'full')}
                   </Text>
                 </Pressable>
               ))}
@@ -213,7 +221,7 @@ export default function Dining() {
 
             {selectedVenue && selectedVenue.seatingAreas.length > 0 && (
               <>
-                <Text style={[s.label, { marginTop: 14 }]}>Seating preference</Text>
+                <Text style={[s.label, { marginTop: 14 }]}>{t(locale, 'seatingPreference')}</Text>
                 <View style={s.pills}>
                   {selectedVenue.seatingAreas.map((area) => (
                     <Pressable
@@ -231,7 +239,7 @@ export default function Dining() {
             <TextInput
               value={notes}
               onChangeText={setNotes}
-              placeholder="Optional note (e.g. high chair, birthday, quiet corner)"
+              placeholder={t(locale, 'optionalNotePlaceholder')}
               placeholderTextColor={colors.inkMuted}
               style={[s.dateInput, { marginTop: 12 }]}
             />
@@ -242,8 +250,8 @@ export default function Dining() {
               <PrimaryButton
                 label={
                   selectedSlot
-                    ? `Confirm booking · ${selectedSlot.label}`
-                    : 'Select a time slot'
+                    ? t(locale, 'confirmBookingSlot', { slot: selectedSlot.label })
+                    : t(locale, 'selectTimeSlot')
                 }
                 disabled={!selectedSlot}
                 loading={submitting}

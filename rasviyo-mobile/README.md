@@ -2,9 +2,9 @@
 
 **Rasviyo — One App. Endless Flavours.**
 
-A production-structured React Native + Expo + TypeScript food delivery and multi-platform marketplace mobile application for Android and iOS, built on top of the Khana Khajana ecosystem and **Rasviyo Connect**.
+A production-structured React Native + Expo + TypeScript food delivery and multi-platform marketplace mobile application for Android and iOS, built on top of the Rasviyo ecosystem and **Rasviyo Connect**.
 
-> **Brand Notice**: `Rasviyo` is configured centrally in `src/config/brand.ts` as the approved working brand name pending formal trademark and domain clearance. Existing app bundle/package identifiers (`com.khanakhajana.app`) are preserved in `app.config.ts` until migration sign-off.
+> **Brand Notice**: `Rasviyo` is configured centrally in `src/config/brand.ts` as the approved working brand name pending formal trademark and domain clearance. Existing app bundle/package identifiers (`com.rasviyo.app`) are preserved in `app.config.ts` until migration sign-off.
 
 ---
 
@@ -79,7 +79,7 @@ npm run ios
 npm run web
 ```
 
-### Connecting to the Existing Khana Khajana Backend
+### Connecting to the Existing Rasviyo Backend
 
 Start the sibling backend server (`../backend`) on port `4000`, or set `EXPO_PUBLIC_API_BASE_URL` in `.env`. When the backend is reachable, authentication, restaurants, menus, cart pricing, orders, and Rasviyo Connect marketplace endpoints talk directly to the API. When offline or in demo mode, the app degrades gracefully with transparent demo indicators (e.g., demo OTP `123456` and simulated map disclaimer).
 

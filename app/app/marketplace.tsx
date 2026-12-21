@@ -17,7 +17,8 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { apiRequest, createIdempotencyKey } from '../src/api';
 import { BottomNav, PrimaryButton } from '../src/components/Ui';
-import { formatINR } from '../src/i18n';
+import { useApp } from '../src/context/AppContext';
+import { formatINR, t } from '../src/i18n';
 import { colors, radius } from '../src/theme';
 
 interface GeoCity {
@@ -54,6 +55,7 @@ interface OfferRow {
  */
 export default function UniversalMarketplaceScreen() {
   const router = useRouter();
+  const { locale } = useApp();
   const [cities, setCities] = useState<GeoCity[]>([]);
   const [categories, setCategories] = useState<{ id: string; name: string }[]>([]);
   const [selectedCityId, setSelectedCityId] = useState<string>('city_gwalior');
@@ -100,12 +102,12 @@ export default function UniversalMarketplaceScreen() {
         const res = await apiRequest<any>(`/marketplace/discover?${params.toString()}`);
         setDiscovery(res);
       } catch (e: any) {
-        Alert.alert('Discovery error', e.message);
+        Alert.alert(t(locale, 'discoveryError'), e.message);
       } finally {
         setLoading(false);
       }
     },
-    [pinCode, selectedCityId, selectedPlatformId, selectedCategoryId, searchQuery]
+    [pinCode, selectedCityId, selectedPlatformId, selectedCategoryId, searchQuery, locale]
   );
 
   useEffect(() => {
@@ -121,7 +123,7 @@ export default function UniversalMarketplaceScreen() {
       setCompareOffers(res.offers || []);
       setCompareOpen(true);
     } catch (e: any) {
-      Alert.alert('Unable to compare offers', e.message);
+      Alert.alert(t(locale, 'unableToCompare'), e.message);
     }
   };
 
@@ -142,21 +144,21 @@ export default function UniversalMarketplaceScreen() {
       setCompareOpen(false);
       if (res.kind === 'REFERRAL') {
         Alert.alert(
-          'Continue on External Platform',
+          t(locale, 'externalPlatformTitle'),
           res.disclaimer,
           [
-            { text: 'Cancel', style: 'cancel' },
-            { text: 'Open External Checkout', onPress: () => Linking.openURL(res.referral.referralUrl).catch(() => {}) },
+            { text: t(locale, 'cancel'), style: 'cancel' },
+            { text: t(locale, 'openExternalCheckout'), onPress: () => Linking.openURL(res.referral.referralUrl).catch(() => {}) },
           ]
         );
       } else {
         Alert.alert(
-          'Order Placed!',
+          t(locale, 'orderPlacedTitle'),
           `Ref: ${res.order.publicRef}\nPlatform: ${res.order.platformName}\nTotal: ${formatINR(res.order.totalMinor)}\nStatus: ${res.order.status}`
         );
       }
     } catch (e: any) {
-      Alert.alert('Order failed', e.message);
+      Alert.alert(t(locale, 'orderFailed'), e.message);
     } finally {
       setPlacingOfferId(null);
     }
@@ -170,25 +172,25 @@ export default function UniversalMarketplaceScreen() {
             <Ionicons name="arrow-back" size={22} color={colors.ink} />
           </Pressable>
           <View style={{ flex: 1 }}>
-            <Text style={s.eyebrow}>INDIA-FIRST MULTI-PLATFORM MARKETPLACE</Text>
-            <Text style={s.title}>Connected Food Ecosystem</Text>
+            <Text style={s.eyebrow}>{t(locale, 'marketplaceEyebrow')}</Text>
+            <Text style={s.title}>{t(locale, 'marketplaceTitle')}</Text>
           </View>
         </View>
 
         {/* PIN Code & City Selector */}
         <View style={s.card}>
-          <Text style={s.sectionLabel}>Delivery Location (City or PIN Code)</Text>
+          <Text style={s.sectionLabel}>{t(locale, 'deliveryLocationLabel')}</Text>
           <View style={s.row}>
             <TextInput
               value={pinCode}
               onChangeText={setPinCode}
               keyboardType="number-pad"
               maxLength={6}
-              placeholder="Enter 6-digit PIN (e.g. 474011)"
+              placeholder={t(locale, 'pinPlaceholder')}
               style={[s.input, { flex: 1 }]}
             />
             <Pressable style={s.goBtn} onPress={() => loadDiscovery({ pin: pinCode, city: '' })}>
-              <Text style={s.goBtnTxt}>Check PIN</Text>
+              <Text style={s.goBtnTxt}>{t(locale, 'checkPin')}</Text>
             </Pressable>
           </View>
 
@@ -214,7 +216,7 @@ export default function UniversalMarketplaceScreen() {
           <TextInput
             value={searchQuery}
             onChangeText={setSearchQuery}
-            placeholder="Search restaurants, dishes, cuisines across platforms..."
+            placeholder={t(locale, 'searchPlatformsPlaceholder')}
             style={[s.input, { flex: 1 }]}
             onSubmitEditing={() => loadDiscovery({ q: searchQuery })}
           />
@@ -234,7 +236,7 @@ export default function UniversalMarketplaceScreen() {
               }}
             >
               <Text style={[s.chipTxt, !selectedPlatformId && { color: '#fff' }]}>
-                All Platforms ({discovery.eligiblePlatforms.length})
+                {t(locale, 'allPlatforms', { count: discovery.eligiblePlatforms.length })}
               </Text>
             </Pressable>
             {discovery.eligiblePlatforms.map((p: any) => (
@@ -264,7 +266,7 @@ export default function UniversalMarketplaceScreen() {
                 loadDiscovery({ cat: '' });
               }}
             >
-              <Text style={[s.chipTxt, !selectedCategoryId && { color: '#fff' }]}>All Categories</Text>
+              <Text style={[s.chipTxt, !selectedCategoryId && { color: '#fff' }]}>{t(locale, 'allCategories')}</Text>
             </Pressable>
             {categories.slice(0, 12).map((cat) => (
               <Pressable
@@ -286,13 +288,13 @@ export default function UniversalMarketplaceScreen() {
           <ActivityIndicator style={{ marginTop: 32 }} color={colors.primary} />
         ) : !discovery?.serviceable ? (
           <View style={[s.card, { marginTop: 14, borderColor: colors.error }]}>
-            <Text style={{ fontWeight: '800', color: colors.error, fontSize: 15 }}>Not Serviceable Here</Text>
-            <Text style={s.muted}>{discovery?.reason || 'No enabled platform serves this PIN code yet.'}</Text>
+            <Text style={{ fontWeight: '800', color: colors.error, fontSize: 15 }}>{t(locale, 'notServiceableHere')}</Text>
+            <Text style={s.muted}>{discovery?.reason || t(locale, 'noPlatformForPin')}</Text>
           </View>
         ) : (
           <View style={{ marginTop: 14, gap: 12 }}>
             <Text style={s.muted}>
-              Showing {discovery.restaurants.length} serviceable restaurant(s) in{' '}
+              {t(locale, 'showingRestaurantsIn', { count: discovery.restaurants.length })}
               <Text style={{ fontWeight: '800', color: colors.ink }}>
                 {discovery.location?.city} {discovery.location?.pinCode ? `(${discovery.location.pinCode})` : ''}
               </Text>
@@ -307,9 +309,9 @@ export default function UniversalMarketplaceScreen() {
                     <Text style={s.rating}>★ {r.rating}</Text>
                   </View>
                   <Text style={s.muted}>
-                    {r.branchName} · {r.cuisines.join(', ')} · {r.minEtaMinutes} mins
+                    {r.branchName} · {r.cuisines.join(', ')} · {r.minEtaMinutes} {t(locale, 'minsUnit')}
                   </Text>
-                  {r.sponsored && <Text style={s.sponsored}>SPONSORED LISTING</Text>}
+                  {r.sponsored && <Text style={s.sponsored}>{t(locale, 'sponsoredListing')}</Text>}
 
                   <View style={s.platformRow}>
                     {r.platforms.map((p: any) => (
@@ -327,7 +329,7 @@ export default function UniversalMarketplaceScreen() {
                         <View key={it.id} style={s.itemRow}>
                           <Text style={{ fontWeight: '700', color: colors.ink, flex: 1 }}>{it.name}</Text>
                           <Pressable style={s.compareBtn} onPress={() => openPriceComparison(it.id, it.name)}>
-                            <Text style={s.compareBtnTxt}>Compare &amp; Order</Text>
+                            <Text style={s.compareBtnTxt}>{t(locale, 'compareAndOrder')}</Text>
                           </Pressable>
                         </View>
                       ))}
@@ -350,9 +352,7 @@ export default function UniversalMarketplaceScreen() {
                 <Ionicons name="close" size={24} color={colors.ink} />
               </Pressable>
             </View>
-            <Text style={[s.muted, { marginBottom: 12 }]}>
-              Compare complete payable offers across eligible connected platforms (item, packaging, delivery, fee &amp; tax):
-            </Text>
+            <Text style={[s.muted, { marginBottom: 12 }]}>{t(locale, 'compareSubtitle')}</Text>
 
             <ScrollView style={{ maxHeight: 420 }}>
               {compareOffers.map((off) => (
@@ -364,22 +364,27 @@ export default function UniversalMarketplaceScreen() {
                     </Text>
                   </View>
                   <Text style={s.muted}>
-                    Model: {off.orderingModel} · ETA {off.estimatedDeliveryMinutes} mins
+                    {t(locale, 'modelEtaLine', { model: off.orderingModel, mins: off.estimatedDeliveryMinutes })}
                   </Text>
                   <Text style={s.breakdown}>
-                    Item {formatINR(off.discountedPriceMinor)} + Pack {formatINR(off.packagingChargeMinor)} + Delivery{' '}
-                    {formatINR(off.deliveryChargeMinor)} + Fee {formatINR(off.platformFeeMinor)} + Tax {formatINR(off.taxMinor)}
+                    {t(locale, 'breakdownLine', {
+                      item: formatINR(off.discountedPriceMinor),
+                      pack: formatINR(off.packagingChargeMinor),
+                      delivery: formatINR(off.deliveryChargeMinor),
+                      fee: formatINR(off.platformFeeMinor),
+                      tax: formatINR(off.taxMinor),
+                    })}
                   </Text>
                   {off.isLowestCompletePayable && (
-                    <Text style={s.lowestTag}>Lowest Complete Payable (Fresh Quote Verified)</Text>
+                    <Text style={s.lowestTag}>{t(locale, 'lowestCompletePayable')}</Text>
                   )}
                   <Text style={[s.muted, { fontSize: 11, marginTop: 4 }]}>{off.pricingDisclaimer}</Text>
                   <View style={{ marginTop: 10 }}>
                     <PrimaryButton
                       label={
                         off.orderingModel === 'REFERRAL_EXTERNAL'
-                          ? 'Continue to External Checkout'
-                          : `Order via ${off.platformCode}`
+                          ? t(locale, 'continueExternalCheckout')
+                          : t(locale, 'orderViaPlatform', { code: off.platformCode })
                       }
                       loading={placingOfferId === off.offerId}
                       onPress={() => placeViaOffer(off)}

@@ -5,14 +5,16 @@ import { Alert, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } 
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { apiRequest } from '../src/api';
 import { PrimaryButton, StatusBadge } from '../src/components/Ui';
-import { formatINR } from '../src/i18n';
+import { useApp } from '../src/context/AppContext';
+import { formatINR, t } from '../src/i18n';
 import { colors, radius } from '../src/theme';
 
 /**
- * A04–A55: Khana Khajana Operations, Finance Ledger & Integration Hub Command Center
+ * A04–A55: Rasviyo Operations, Finance Ledger & Integration Hub Command Center
  */
 export default function OpsConsoleScreen() {
   const router = useRouter();
+  const { locale } = useApp();
   const [dashboard, setDashboard] = useState<any>(null);
   const [connections, setConnections] = useState<any[]>([]);
   const [conflicts, setConflicts] = useState<any[]>([]);
@@ -36,11 +38,11 @@ export default function OpsConsoleScreen() {
       setJournals(jrns);
       setAuditLogs(aud);
     } catch (e: any) {
-      Alert.alert('Ops load error', e.message);
+      Alert.alert(t(locale, 'opsLoadError'), e.message);
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [locale]);
 
   useEffect(() => {
     load();
@@ -70,8 +72,8 @@ export default function OpsConsoleScreen() {
           <Ionicons name="arrow-back" size={24} color={colors.ink} />
         </Pressable>
         <View>
-          <Text style={s.title}>Operations Console</Text>
-          <Text style={s.sub}>Dispatch, Finance Ledger & Integration Hub</Text>
+          <Text style={s.title}>{t(locale, 'opsTitle')}</Text>
+          <Text style={s.sub}>{t(locale, 'opsSubtitle')}</Text>
         </View>
       </View>
 
@@ -81,16 +83,16 @@ export default function OpsConsoleScreen() {
       >
         {dashboard && (
           <View style={s.grid}>
-            <Kpi label="Active Orders" value={dashboard.activeOrders} />
-            <Kpi label="Unassigned" value={dashboard.unassignedDeliveries} />
-            <Kpi label="Bookings" value={dashboard.totalReservations} />
-            <Kpi label="Open Tickets" value={dashboard.openTickets} />
-            <Kpi label="Active Links" value={dashboard.activeConnections} />
-            <Kpi label="Ledger Journals" value={dashboard.ledgerJournalCount} />
+            <Kpi label={t(locale, 'kpiActiveOrders')} value={dashboard.activeOrders} />
+            <Kpi label={t(locale, 'kpiUnassigned')} value={dashboard.unassignedDeliveries} />
+            <Kpi label={t(locale, 'kpiBookings')} value={dashboard.totalReservations} />
+            <Kpi label={t(locale, 'kpiOpenTickets')} value={dashboard.openTickets} />
+            <Kpi label={t(locale, 'kpiActiveLinks')} value={dashboard.activeConnections} />
+            <Kpi label={t(locale, 'kpiLedgerJournals')} value={dashboard.ledgerJournalCount} />
           </View>
         )}
 
-        <Text style={s.section}>Integration Hub Connections (A49–A55)</Text>
+        <Text style={s.section}>{t(locale, 'integrationHubConnections')}</Text>
         {connections.map((c) => (
           <View key={c.id} style={s.card}>
             <View style={s.row}>
@@ -102,13 +104,13 @@ export default function OpsConsoleScreen() {
             </Text>
             {c.status !== 'ACTIVE' && (
               <View style={{ marginTop: 10 }}>
-                <PrimaryButton label="Activate connection" variant="secondary" onPress={() => activateConn(c.id)} />
+                <PrimaryButton label={t(locale, 'activateConnection')} variant="secondary" onPress={() => activateConn(c.id)} />
               </View>
             )}
           </View>
         ))}
 
-        <Text style={s.section}>Integration Conflicts Queue ({conflicts.length})</Text>
+        <Text style={s.section}>{t(locale, 'integrationConflictsQueue', { count: conflicts.length })}</Text>
         {conflicts.map((cf) => (
           <View key={cf.id} style={s.card}>
             <View style={s.row}>
@@ -118,15 +120,15 @@ export default function OpsConsoleScreen() {
             <Text style={s.sub}>{cf.summary}</Text>
             {cf.status === 'OPEN' && (
               <View style={{ marginTop: 10 }}>
-                <PrimaryButton label="Resolve with audit" onPress={() => resolveConflict(cf.id)} />
+                <PrimaryButton label={t(locale, 'resolveWithAudit')} onPress={() => resolveConflict(cf.id)} />
               </View>
             )}
           </View>
         ))}
 
-        <Text style={s.section}>Double-Entry Ledger Journals ({journals.length})</Text>
+        <Text style={s.section}>{t(locale, 'doubleEntryJournals', { count: journals.length })}</Text>
         {journals.length === 0 ? (
-          <Text style={s.sub}>No journals posted yet. Place an order to see balanced debit/credit entries.</Text>
+          <Text style={s.sub}>{t(locale, 'noJournalsYet')}</Text>
         ) : (
           journals.slice(0, 6).map((j) => (
             <View key={j.id} style={s.card}>
@@ -142,7 +144,7 @@ export default function OpsConsoleScreen() {
           ))
         )}
 
-        <Text style={s.section}>Recent Audit Trail ({auditLogs.length})</Text>
+        <Text style={s.section}>{t(locale, 'recentAuditTrail', { count: auditLogs.length })}</Text>
         {auditLogs.slice(0, 6).map((a) => (
           <View key={a.id} style={s.card}>
             <Text style={s.cardTitle}>{a.action}</Text>

@@ -14,7 +14,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { BottomNav, MiniCartBar, OfflineBanner, StatusBadge } from '../src/components/Ui';
 import { useApp } from '../src/context/AppContext';
-import { formatINR, t } from '../src/i18n';
+import { formatAddressLabel, formatINR, formatMood, t } from '../src/i18n';
 import { colors, radius } from '../src/theme';
 
 const MOODS = ['All', 'North Indian', 'South Indian', 'Biryani', 'Thali', 'Snacks'];
@@ -61,7 +61,9 @@ export default function Home() {
             <View style={s.locRow}>
               <Ionicons name="location" size={16} color={colors.primary} />
               <Text style={s.location} numberOfLines={1}>
-                {selectedAddress ? `${selectedAddress.label} · ${selectedAddress.city}` : 'Select address'}
+                {selectedAddress
+                  ? `${formatAddressLabel(selectedAddress.label, locale)} · ${selectedAddress.city}`
+                  : t(locale, 'selectAddress')}
               </Text>
               <Ionicons name="chevron-down" size={16} color={colors.primary} />
             </View>
@@ -120,10 +122,10 @@ export default function Home() {
           <Ionicons name="globe-outline" size={24} color={colors.primary} />
           <View style={{ flex: 1 }}>
             <Text style={{ fontWeight: '800', color: colors.primary, fontSize: 14 }}>
-              Compare Connected Platforms &amp; Cities
+              {t(locale, 'comparePlatformsTitle')}
             </Text>
             <Text style={{ fontSize: 12, color: colors.inkSecondary, marginTop: 2 }}>
-              Browse India-wide PIN codes, compare offers &amp; order from one app
+              {t(locale, 'comparePlatformsSub')}
             </Text>
           </View>
           <Ionicons name="chevron-forward" size={18} color={colors.primary} />
@@ -134,13 +136,13 @@ export default function Home() {
           <View style={s.oosCard}>
             <Ionicons name="alert-circle-outline" size={22} color={colors.error} />
             <View style={{ flex: 1 }}>
-              <Text style={s.oosTitle}>Outside delivery zone</Text>
+              <Text style={s.oosTitle}>{t(locale, 'outsideDeliveryZone')}</Text>
               <Text style={s.oosSub}>
-                {selectedAddress.line1} is outside our active pilot zone. Switch address or choose Pickup.
+                {t(locale, 'outsideDeliveryZoneSub', { line1: selectedAddress.line1 })}
               </Text>
             </View>
             <Pressable onPress={() => router.push('/addresses')}>
-              <Text style={s.oosLink}>Change</Text>
+              <Text style={s.oosLink}>{t(locale, 'change')}</Text>
             </Pressable>
           </View>
         )}
@@ -148,9 +150,9 @@ export default function Home() {
         {/* Local Curated Collection */}
         <Pressable style={s.collection} onPress={() => router.push('/dining')}>
           <View style={{ flex: 1 }}>
-            <StatusBadge label="GWALIOR PILOT" tone="warning" />
-            <Text style={s.collectionTitle}>Order meals or reserve a table</Text>
-            <Text style={s.collectionSub}>Connected kitchens with live menu & table availability →</Text>
+            <StatusBadge label={t(locale, 'pilotBadge')} tone="warning" />
+            <Text style={s.collectionTitle}>{t(locale, 'collectionTitle')}</Text>
+            <Text style={s.collectionSub}>{t(locale, 'collectionSub')}</Text>
           </View>
           <View style={s.collectionIcon}>
             <Ionicons name="restaurant" size={28} color={colors.primary} />
@@ -166,7 +168,7 @@ export default function Home() {
               onPress={() => setMood(item)}
               style={[s.chip, mood === item && s.chipActive]}
             >
-              <Text style={[s.chipText, mood === item && s.chipTextActive]}>{item}</Text>
+              <Text style={[s.chipText, mood === item && s.chipTextActive]}>{formatMood(item, locale)}</Text>
             </Pressable>
           ))}
         </ScrollView>
@@ -183,33 +185,33 @@ export default function Home() {
             style={[s.filterPill, sortBy === 'eta' && s.filterPillActive]}
             onPress={() => setSortBy(sortBy === 'eta' ? 'rating' : 'eta')}
           >
-            <Text style={[s.filterText, sortBy === 'eta' && s.filterTextActive]}>Fastest ETA</Text>
+            <Text style={[s.filterText, sortBy === 'eta' && s.filterTextActive]}>{t(locale, 'fastestEta')}</Text>
           </Pressable>
           <Pressable
             style={[s.filterPill, sortBy === 'fee' && s.filterPillActive]}
             onPress={() => setSortBy(sortBy === 'fee' ? 'rating' : 'fee')}
           >
-            <Text style={[s.filterText, sortBy === 'fee' && s.filterTextActive]}>Lowest fee</Text>
+            <Text style={[s.filterText, sortBy === 'fee' && s.filterTextActive]}>{t(locale, 'lowestFee')}</Text>
           </Pressable>
         </View>
 
         <View style={s.sectionHead}>
           <Text style={s.sectionTitle}>{t(locale, 'nearbyRestaurants')}</Text>
-          <Text style={s.count}>{filtered.length} open</Text>
+          <Text style={s.count}>{t(locale, 'openCount', { count: filtered.length })}</Text>
         </View>
 
         {loading && outlets.length === 0 ? (
           <ActivityIndicator color={colors.primary} style={{ marginVertical: 30 }} />
         ) : filtered.length === 0 ? (
           <View style={s.emptyCard}>
-            <Text style={s.emptyText}>No restaurants match your filters right now.</Text>
+            <Text style={s.emptyText}>{t(locale, 'noMatchingRestaurants')}</Text>
             <Pressable
               onPress={() => {
                 setMood('All');
                 setVegOnly(false);
               }}
             >
-              <Text style={s.resetLink}>Reset filters</Text>
+              <Text style={s.resetLink}>{t(locale, 'resetFilters')}</Text>
             </Pressable>
           </View>
         ) : (
@@ -236,7 +238,7 @@ export default function Home() {
                   </Pressable>
                   {!item.isOpen && (
                     <View style={s.closedOverlay}>
-                      <Text style={s.closedText}>Currently paused</Text>
+                      <Text style={s.closedText}>{t(locale, 'currentlyPaused')}</Text>
                     </View>
                   )}
                 </View>
@@ -255,14 +257,14 @@ export default function Home() {
                   </View>
 
                   <Text style={s.meta}>
-                    {item.cuisines.join(' · ')} · {item.eta.minMinutes}–{item.eta.maxMinutes} min
+                    {item.cuisines.join(' · ')} · {item.eta.minMinutes}–{item.eta.maxMinutes} {t(locale, 'minUnit')}
                   </Text>
 
                   <View style={s.cardFooter}>
                     <Text style={s.fee}>
                       {item.deliveryFeeMinor === 0
-                        ? 'Free delivery'
-                        : `Delivery ${formatINR(item.deliveryFeeMinor)}`}
+                        ? t(locale, 'freeDelivery')
+                        : t(locale, 'deliveryFeeLabel', { amount: formatINR(item.deliveryFeeMinor) })}
                     </Text>
                     <Text style={s.source}>{item.sourceLabel}</Text>
                   </View>

@@ -15,5 +15,5 @@ app.get('*', (_req, res) => {
 });
 
 app.listen(port, () => {
-  console.log(`Khana Khajana Web Frontend listening on http://localhost:${port}`);
+  console.log(`Rasviyo Web Frontend listening on http://localhost:${port}`);
 });

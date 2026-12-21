@@ -2,7 +2,7 @@ export type Locale = 'en' | 'hi';
 
 export const strings = {
   en: {
-    brandName: 'Khana Khajana',
+    brandName: 'Rasviyo',
     tagline: 'Your local favourites, delivered.',
     deliverTo: 'DELIVER TO',
     searchPlaceholder: 'Search dishes, restaurants or cuisines',

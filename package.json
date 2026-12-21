@@ -1,7 +1,12 @@
 {
-  "name": "khana-khajana",
+  "name": "rasviyo",
   "private": true,
-  "workspaces": ["backend", "app", "frontend", "packages/*"],
+  "workspaces": [
+    "backend",
+    "app",
+    "frontend",
+    "packages/*"
+  ],
   "scripts": {
     "dev:backend": "npm --workspace backend run dev",
     "dev:app": "npm --workspace app run start",
@@ -9,5 +14,7 @@
     "test": "npm --workspace backend run test",
     "typecheck": "npm run typecheck --workspaces"
   },
-  "engines": { "node": ">=20" }
+  "engines": {
+    "node": ">=20"
+  }
 }

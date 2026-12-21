@@ -1,4 +1,4 @@
-# Khana Khajana Universal Platform Integration — Development Tracker
+# Rasviyo Universal Platform Integration — Development Tracker
 
 | # | Module / Deliverable | Status | Verification |
 | --- | --- | --- | --- |
@@ -15,7 +15,7 @@
 | 11 | Commission Precedence & Integer-Minor-Unit Settlements | Completed & Tested | Duplicate settlement returns `409` |
 | 12 | Encrypted AES-256-GCM Credential Vault & SSRF Protection | Completed & Tested | Plaintext never returned; private/localhost URLs rejected `422` |
 | 13 | Granular 15-Permission RBAC + Super Admin TOTP MFA + Audit Logs | Completed & Tested | Verified in `blueprint.test.ts` & `platform-integrations.test.ts` |
-| 14 | MySQL Migration 002 (47 tables + rollback) & Write-Through Persistence | Completed & Tested | Applied cleanly against local MySQL `khana_khajana` |
+| 14 | MySQL Migration 002 (47 tables + rollback) & Write-Through Persistence | Completed & Tested | Applied cleanly against local MySQL `rasviyo` |
 | 15 | OpenAPI 3.0.3 Spec & Live Swagger UI (`/api/docs`, `/api/openapi.json`) | Completed & Tested | Verified `200` on `/api/openapi.json` |
 | 16 | Reports & Analytics with Real CSV Export | Completed & Tested | Verified CSV response in automated tests |
 | 17 | Customer Mobile App Marketplace Integration (`app/app/marketplace.tsx`) | Completed & Typechecked | Needs device/simulator visual QA |

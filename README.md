@@ -1,4 +1,4 @@
-# Khana Khajana (Blueprint v1.1)
+# Rasviyo (Blueprint v1.1)
 
 Original India-first multi-restaurant food delivery, dining reservations, and connected marketplace platform.
 

@@ -1,5 +1,5 @@
 /**
- * Khana Khajana — Original Design Tokens (Blueprint 02-UI-UX.md)
+ * Rasviyo — Original Design Tokens (Blueprint 02-UI-UX.md)
  * Warm ivory surfaces, deep plum identity, muted saffron accents.
  */
 export const colors = {

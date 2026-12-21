@@ -17,7 +17,7 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
   ios: {
     supportsTablet: false,
     // Keep existing bundle ID until formal production migration approval
-    bundleIdentifier: process.env.EXPO_PUBLIC_IOS_BUNDLE_ID || 'com.khanakhajana.app',
+    bundleIdentifier: process.env.EXPO_PUBLIC_IOS_BUNDLE_ID || 'com.rasviyo.app',
     infoPlist: {
       NSLocationWhenInUseUsageDescription:
         'Rasviyo uses your location to discover serviceable restaurants, live menus, and accurate delivery times near you.',
@@ -25,7 +25,7 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
   },
   android: {
     // Keep existing Android package ID until formal production migration approval
-    package: process.env.EXPO_PUBLIC_ANDROID_PACKAGE || 'com.khanakhajana.app',
+    package: process.env.EXPO_PUBLIC_ANDROID_PACKAGE || 'com.rasviyo.app',
     adaptiveIcon: {
       foregroundImage: './assets/branding/adaptive-icon.png',
       backgroundColor: '#E95120',

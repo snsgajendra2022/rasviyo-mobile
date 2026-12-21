@@ -1,6 +1,6 @@
 # CLAUDE.md — Rasviyo Mobile Project Guide
 
-This repository contains **Rasviyo** (`One App. Endless Flavours.`), a React Native (Expo + TypeScript) customer food delivery and multi-platform marketplace mobile application transforming the Khana Khajana customer experience.
+This repository contains **Rasviyo** (`One App. Endless Flavours.`), a React Native (Expo + TypeScript) customer food delivery and multi-platform marketplace mobile application transforming the Rasviyo customer experience.
 
 ## Quick Reference
 
@@ -26,5 +26,5 @@ This repository contains **Rasviyo** (`One App. Endless Flavours.`), a React Nat
 1. **Always run `npm run lint` and `npm test -- --watchman=false`** after substantive edits.
 2. **Use centralized tokens** from `src/theme` and shared components from `src/components` — do not duplicate styles or business logic across screens.
 3. **Preserve integer-paise financial math** in `src/utils/currency.ts` for all subtotal, variant, add-on, discount, packaging, delivery, platform fee, tax, and tip calculations.
-4. **Honest Demo & Connectivity Labels**: When the Khana Khajana backend (`EXPO_PUBLIC_API_BASE_URL`, default `http://localhost:4000/api/v1`) is unreachable, services degrade gracefully to curated seed data and clearly disclose demonstration mode (e.g., demo OTP `123456`, simulated tracking map label).
+4. **Honest Demo & Connectivity Labels**: When the Rasviyo backend (`EXPO_PUBLIC_API_BASE_URL`, default `http://localhost:4000/api/v1`) is unreachable, services degrade gracefully to curated seed data and clearly disclose demonstration mode (e.g., demo OTP `123456`, simulated tracking map label).
 5. **Keep sibling monorepo projects untouched** (`../backend`, `../frontend`, `../app`).

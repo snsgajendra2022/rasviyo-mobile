@@ -10,9 +10,10 @@ import { colors, radius } from '../theme';
  * Accessible dietary badge — uses shape + color + explicit text label (Blueprint 02-UI-UX.md)
  */
 export function DietaryBadge({ diet }: { diet: 'VEG' | 'NON_VEG' | 'EGG' }) {
+  const { locale } = useApp();
   const isVeg = diet === 'VEG';
   const color = isVeg ? colors.veg : diet === 'EGG' ? colors.egg : colors.nonVeg;
-  const label = isVeg ? 'VEG' : diet === 'EGG' ? 'EGG' : 'NON-VEG';
+  const label = isVeg ? t(locale, 'dietVeg') : diet === 'EGG' ? t(locale, 'dietEgg') : t(locale, 'dietNonVeg');
   return (
     <View style={s.dietWrap} accessibilityLabel={label}>
       <View style={[s.dietBox, { borderColor: color }]}>
@@ -89,7 +90,7 @@ export function OfflineBanner() {
     <Pressable onPress={refreshAll} style={s.offlineBar}>
       <Ionicons name="cloud-offline-outline" size={16} color={colors.warning} />
       <Text style={s.offlineText}>{t(locale, 'offlineBanner')}</Text>
-      <Text style={s.offlineRetry}>Retry</Text>
+      <Text style={s.offlineRetry}>{t(locale, 'retry')}</Text>
     </Pressable>
   );
 }
@@ -104,7 +105,7 @@ export function MiniCartBar() {
     <Pressable style={s.miniCart} onPress={() => router.push('/cart')} accessibilityRole="button">
       <View>
         <Text style={s.miniCartTitle}>
-          {totalCount} {totalCount === 1 ? 'item' : 'items'} · {formatINR(cart.subtotalMinor)}
+          {totalCount} {totalCount === 1 ? t(locale, 'itemSingular') : t(locale, 'itemPlural')} · {formatINR(cart.subtotalMinor)}
         </Text>
         <Text style={s.miniCartSub} numberOfLines={1}>
           {cart.outletName}

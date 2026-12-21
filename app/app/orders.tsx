@@ -5,7 +5,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { apiRequest } from '../src/api';
 import { BottomNav, StatusBadge } from '../src/components/Ui';
 import { useApp } from '../src/context/AppContext';
-import { formatINR, formatOrderStatus, t } from '../src/i18n';
+import { formatINR, formatOrderStatus, formatReservationStatus, t } from '../src/i18n';
 import { colors, radius } from '../src/theme';
 
 /**
@@ -53,11 +53,11 @@ export default function OrdersScreen() {
       });
       await refreshCart();
       if (res.unavailableNames.length > 0) {
-        Alert.alert('Some items unavailable', `Skipped: ${res.unavailableNames.join(', ')}`);
+        Alert.alert(t(locale, 'someItemsUnavailable'), t(locale, 'skippedItems', { items: res.unavailableNames.join(', ') }));
       }
       router.push('/cart');
     } catch (e: any) {
-      Alert.alert('Reorder failed', e.message);
+      Alert.alert(t(locale, 'reorderFailed'), e.message);
     }
   };
 
@@ -68,9 +68,9 @@ export default function OrdersScreen() {
         <View style={s.tabs}>
           {(
             [
-              ['active', `Active (${activeOrders.length})`],
-              ['past', `Past (${pastOrders.length})`],
-              ['bookings', `Tables (${reservations.length})`],
+              ['active', t(locale, 'activeTab', { count: activeOrders.length })],
+              ['past', t(locale, 'pastTab', { count: pastOrders.length })],
+              ['bookings', t(locale, 'tablesTab', { count: reservations.length })],
             ] as const
           ).map(([key, label]) => (
             <Pressable
@@ -91,7 +91,7 @@ export default function OrdersScreen() {
         {tab === 'bookings' ? (
           reservations.length === 0 ? (
             <View style={s.empty}>
-              <Text style={s.sub}>No table bookings yet. Explore Dine-in to reserve a table.</Text>
+              <Text style={s.sub}>{t(locale, 'noBookingsYet')}</Text>
             </View>
           ) : (
             reservations.map((r) => (
@@ -103,7 +103,7 @@ export default function OrdersScreen() {
                 <View style={s.row}>
                   <Text style={s.name}>{r.outletName}</Text>
                   <StatusBadge
-                    label={r.status}
+                    label={formatReservationStatus(r.status, locale)}
                     tone={
                       r.status === 'CONFIRMED' || r.status === 'COMPLETED'
                         ? 'success'
@@ -114,10 +114,10 @@ export default function OrdersScreen() {
                   />
                 </View>
                 <Text style={s.sub}>
-                  {r.publicRef} · {r.date} at {r.slotLabel} · {r.partySize} guests
+                  {r.publicRef} · {r.date} · {r.slotLabel} · {t(locale, 'guestsCount', { count: r.partySize })}
                 </Text>
                 {r.confirmationCode && (
-                  <Text style={s.code}>Confirmation code: {r.confirmationCode}</Text>
+                  <Text style={s.code}>{t(locale, 'confirmationCodeLabel', { code: r.confirmationCode })}</Text>
                 )}
               </Pressable>
             ))
@@ -126,7 +126,7 @@ export default function OrdersScreen() {
           (tab === 'active' ? activeOrders : pastOrders).length === 0 ? (
             <View style={s.empty}>
               <Text style={s.sub}>
-                {tab === 'active' ? 'No active orders right now.' : 'No past orders yet.'}
+                {tab === 'active' ? t(locale, 'noActiveOrders') : t(locale, 'noPastOrders')}
               </Text>
             </View>
           ) : (
@@ -140,7 +140,7 @@ export default function OrdersScreen() {
                   <View style={{ flex: 1 }}>
                     <Text style={s.name}>{o.outletName}</Text>
                     <Text style={s.sub}>
-                      {o.publicRef} · {o.lines.length} item(s) · {formatINR(o.totalMinor)}
+                      {o.publicRef} · {t(locale, 'itemsShort', { count: o.lines.length })} · {formatINR(o.totalMinor)}
                     </Text>
                   </View>
                   <StatusBadge
@@ -157,7 +157,7 @@ export default function OrdersScreen() {
 
                 <View style={s.actions}>
                   <Text style={s.link}>
-                    {tab === 'active' ? t(locale, 'trackOrder') : 'View receipt'}
+                    {tab === 'active' ? t(locale, 'trackOrder') : t(locale, 'viewReceipt')}
                   </Text>
                   {tab === 'past' && (
                     <Pressable onPress={() => handleReorder(o.id)}>

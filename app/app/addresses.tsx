@@ -6,6 +6,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { apiRequest } from '../src/api';
 import { PrimaryButton, StatusBadge } from '../src/components/Ui';
 import { useApp } from '../src/context/AppContext';
+import { formatAddressLabel, t } from '../src/i18n';
 import { colors, radius } from '../src/theme';
 
 /**
@@ -13,7 +14,7 @@ import { colors, radius } from '../src/theme';
  */
 export default function AddressesScreen() {
   const router = useRouter();
-  const { addresses, selectedAddress, selectAddress, refreshAddresses } = useApp();
+  const { locale, addresses, selectedAddress, selectAddress, refreshAddresses } = useApp();
   const [adding, setAdding] = useState(false);
   const [label, setLabel] = useState<'Home' | 'Work' | 'Other'>('Home');
   const [line1, setLine1] = useState('');
@@ -22,7 +23,7 @@ export default function AddressesScreen() {
 
   const saveNew = async () => {
     if (line1.trim().length < 4) {
-      Alert.alert('Incomplete address', 'Enter house/building and street details.');
+      Alert.alert(t(locale, 'incompleteAddressTitle'), t(locale, 'incompleteAddressBody'));
       return;
     }
     try {
@@ -42,7 +43,7 @@ export default function AddressesScreen() {
       setLine1('');
       setLandmark('');
     } catch (e: any) {
-      Alert.alert('Could not save address', e.message);
+      Alert.alert(t(locale, 'couldNotSaveAddress'), e.message);
     }
   };
 
@@ -52,7 +53,7 @@ export default function AddressesScreen() {
         <Pressable onPress={() => router.back()} style={s.back}>
           <Ionicons name="arrow-back" size={24} color={colors.ink} />
         </Pressable>
-        <Text style={s.title}>Delivery addresses</Text>
+        <Text style={s.title}>{t(locale, 'deliveryAddresses')}</Text>
       </View>
 
       <ScrollView contentContainerStyle={s.body}>
@@ -68,28 +69,28 @@ export default function AddressesScreen() {
               }}
             >
               <View style={s.row}>
-                <Text style={s.addrLabel}>{addr.label}</Text>
+                <Text style={s.addrLabel}>{formatAddressLabel(addr.label, locale)}</Text>
                 <StatusBadge
-                  label={addr.serviceable ? 'Serviceable' : 'Outside Zone'}
+                  label={addr.serviceable ? t(locale, 'serviceable') : t(locale, 'outsideZone')}
                   tone={addr.serviceable ? 'success' : 'error'}
                 />
               </View>
               <Text style={s.line1}>{addr.line1}</Text>
-              {addr.landmark && <Text style={s.sub}>Landmark: {addr.landmark}</Text>}
+              {addr.landmark && <Text style={s.sub}>{t(locale, 'landmarkLabel', { landmark: addr.landmark })}</Text>}
               <Text style={s.sub}>{addr.city}</Text>
             </Pressable>
           );
         })}
 
         {!adding ? (
-          <PrimaryButton label="+ Add new address manually" variant="secondary" onPress={() => setAdding(true)} />
+          <PrimaryButton label={t(locale, 'addNewAddressBtn')} variant="secondary" onPress={() => setAdding(true)} />
         ) : (
           <View style={s.card}>
-            <Text style={s.addrLabel}>New address</Text>
+            <Text style={s.addrLabel}>{t(locale, 'newAddress')}</Text>
             <View style={s.pills}>
               {(['Home', 'Work', 'Other'] as const).map((l) => (
                 <Pressable key={l} style={[s.pill, label === l && s.pillActive]} onPress={() => setLabel(l)}>
-                  <Text style={[s.pillTxt, label === l && { color: '#fff' }]}>{l}</Text>
+                  <Text style={[s.pillTxt, label === l && { color: '#fff' }]}>{formatAddressLabel(l, locale)}</Text>
                 </Pressable>
               ))}
             </View>
@@ -97,19 +98,19 @@ export default function AddressesScreen() {
             <TextInput
               value={line1}
               onChangeText={setLine1}
-              placeholder="House / Flat / Street address"
+              placeholder={t(locale, 'addressLinePlaceholder')}
               placeholderTextColor={colors.inkMuted}
               style={s.input}
             />
             <TextInput
               value={landmark}
               onChangeText={setLandmark}
-              placeholder="Landmark (optional)"
+              placeholder={t(locale, 'landmarkPlaceholder')}
               placeholderTextColor={colors.inkMuted}
               style={s.input}
             />
 
-            <Text style={[s.sub, { marginTop: 10, fontWeight: '700' }]}>Service Zone</Text>
+            <Text style={[s.sub, { marginTop: 10, fontWeight: '700' }]}>{t(locale, 'serviceZone')}</Text>
             <View style={s.pills}>
               {[
                 ['zone_gwl_central', 'Gwalior Central'],
@@ -124,10 +125,10 @@ export default function AddressesScreen() {
 
             <View style={{ flexDirection: 'row', gap: 10, marginTop: 14 }}>
               <View style={{ flex: 1 }}>
-                <PrimaryButton label="Cancel" variant="secondary" onPress={() => setAdding(false)} />
+                <PrimaryButton label={t(locale, 'cancel')} variant="secondary" onPress={() => setAdding(false)} />
               </View>
               <View style={{ flex: 1 }}>
-                <PrimaryButton label="Save address" onPress={saveNew} />
+                <PrimaryButton label={t(locale, 'saveAddress')} onPress={saveNew} />
               </View>
             </View>
           </View>

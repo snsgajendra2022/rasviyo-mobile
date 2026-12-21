@@ -195,7 +195,7 @@ publicRouter.post('/auth/mfa/verify', (req, res) => {
 
 publicRouter.get('/config/bootstrap', (req, res) => {
   return ok(req, res, {
-    appName: 'Khana Khajana',
+    appName: 'Rasviyo',
     minSupportedVersion: '1.0.0',
     maintenanceMode: false,
     supportedLocales: ['en', 'hi'],
@@ -322,7 +322,7 @@ publicRouter.post('/auth/otp/verify', (req, res) => {
       id: `u_${crypto.randomBytes(4).toString('hex')}`,
       phoneE164: challenge.phoneE164 ?? randPhone,
       email: challenge.email,
-      name: parsed.data.name?.trim() || (challenge.email ? challenge.email.split('@')[0] : 'Khana Khajana Guest'),
+      name: parsed.data.name?.trim() || (challenge.email ? challenge.email.split('@')[0] : 'Rasviyo Guest'),
       roles: ['CUSTOMER'],
       outletIds: [],
       locale: 'en',

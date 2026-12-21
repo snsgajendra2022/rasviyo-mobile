@@ -1,5 +1,5 @@
 /**
- * Khana Khajana — Shared Domain Types & Money Helpers (Blueprint 03, 04, 09)
+ * Rasviyo — Shared Domain Types & Money Helpers (Blueprint 03, 04, 09)
  * All money values are integer minor units (paise, 100 paise = ₹1 INR).
  */
 

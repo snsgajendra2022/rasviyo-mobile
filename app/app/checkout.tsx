@@ -15,7 +15,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { apiRequest, createIdempotencyKey } from '../src/api';
 import { PrimaryButton } from '../src/components/Ui';
 import { useApp } from '../src/context/AppContext';
-import { formatINR } from '../src/i18n';
+import { formatAddressLabel, formatINR, t } from '../src/i18n';
 import { colors, radius } from '../src/theme';
 
 /**
@@ -23,7 +23,7 @@ import { colors, radius } from '../src/theme';
  */
 export default function CheckoutScreen() {
   const router = useRouter();
-  const { selectedAddress, refreshCart } = useApp();
+  const { locale, selectedAddress, refreshCart } = useApp();
   const [fulfillmentMode, setFulfillmentMode] = useState<'DELIVERY' | 'PICKUP'>('DELIVERY');
   const [paymentMethod, setPaymentMethod] = useState<'UPI' | 'CARD' | 'COD'>('UPI');
   const [notes, setNotes] = useState('');
@@ -73,8 +73,8 @@ export default function CheckoutScreen() {
       await refreshCart();
       router.replace(`/order/${order.id}`);
     } catch (e: any) {
-      Alert.alert('Order could not be placed', e.message, [
-        { text: 'Refresh price quote', onPress: fetchQuote },
+      Alert.alert(t(locale, 'orderPlaceFailed'), e.message, [
+        { text: t(locale, 'refreshPriceQuote'), onPress: fetchQuote },
       ]);
     } finally {
       setPlacing(false);
@@ -87,7 +87,7 @@ export default function CheckoutScreen() {
         <Pressable onPress={() => router.back()} style={s.back}>
           <Ionicons name="arrow-back" size={24} color={colors.ink} />
         </Pressable>
-        <Text style={s.title}>Review order</Text>
+        <Text style={s.title}>{t(locale, 'checkout')}</Text>
       </View>
 
       <ScrollView contentContainerStyle={s.body}>
@@ -100,7 +100,7 @@ export default function CheckoutScreen() {
               onPress={() => setFulfillmentMode(m)}
             >
               <Text style={[s.segTxt, fulfillmentMode === m && { color: '#FFFFFF' }]}>
-                {m === 'DELIVERY' ? 'Doorstep Delivery' : 'Self Pickup'}
+                {m === 'DELIVERY' ? t(locale, 'doorstepDelivery') : t(locale, 'selfPickup')}
               </Text>
             </Pressable>
           ))}
@@ -108,16 +108,20 @@ export default function CheckoutScreen() {
 
         {fulfillmentMode === 'DELIVERY' && (
           <Pressable style={s.card} onPress={() => router.push('/addresses')}>
-            <Text style={s.cardTitle}>Deliver to · {selectedAddress?.label ?? 'Select address'}</Text>
+            <Text style={s.cardTitle}>
+              {t(locale, 'deliverToDot', {
+                label: selectedAddress ? formatAddressLabel(selectedAddress.label, locale) : t(locale, 'selectAddress'),
+              })}
+            </Text>
             <Text style={s.sub}>
               {selectedAddress
                 ? `${selectedAddress.line1}, ${selectedAddress.city}`
-                : 'Tap to add or select a delivery address'}
+                : t(locale, 'tapToAddAddress')}
             </Text>
             <TextInput
               value={notes}
               onChangeText={setNotes}
-              placeholder="Delivery instructions (e.g. Ring bell once)"
+              placeholder={t(locale, 'deliveryInstructionsPlaceholder')}
               placeholderTextColor={colors.inkMuted}
               style={s.input}
             />
@@ -126,15 +130,15 @@ export default function CheckoutScreen() {
 
         {/* Payment Method Chooser (C28) */}
         <View style={s.card}>
-          <Text style={s.cardTitle}>Payment method</Text>
+          <Text style={s.cardTitle}>{t(locale, 'paymentMethod')}</Text>
           {(
             [
-              ['UPI', 'UPI (GPay, PhonePe, Paytm)', 'Verified instant payment'],
-              ['CARD', 'Credit / Debit Card', 'Provider-hosted secure checkout'],
+              ['UPI', t(locale, 'payUpiTitle'), t(locale, 'payUpiDesc')],
+              ['CARD', t(locale, 'payCardTitle'), t(locale, 'payCardDesc')],
               [
                 'COD',
-                'Cash on Delivery',
-                quote?.codIneligibleReason ?? 'Pay exact cash upon arrival',
+                t(locale, 'payCodTitle'),
+                quote?.codIneligibleReason ?? t(locale, 'payCodDesc'),
               ],
             ] as const
           ).map(([key, title, desc]) => {
@@ -163,9 +167,9 @@ export default function CheckoutScreen() {
         {/* Server Quote Breakdown (C26) */}
         <View style={s.card}>
           <View style={s.row}>
-            <Text style={s.cardTitle}>Bill breakdown</Text>
+            <Text style={s.cardTitle}>{t(locale, 'billBreakdown')}</Text>
             <Pressable onPress={fetchQuote}>
-              <Text style={{ color: colors.primary, fontWeight: '800', fontSize: 12 }}>Refresh</Text>
+              <Text style={{ color: colors.primary, fontWeight: '800', fontSize: 12 }}>{t(locale, 'refresh')}</Text>
             </Pressable>
           </View>
 
@@ -191,11 +195,11 @@ export default function CheckoutScreen() {
                 </View>
               ))}
               <View style={s.totalRow}>
-                <Text style={s.totalLabel}>Total payable</Text>
+                <Text style={s.totalLabel}>{t(locale, 'totalPayable')}</Text>
                 <Text style={s.totalVal}>{formatINR(quote.totalMinor)}</Text>
               </View>
               <Text style={s.etaNote}>
-                Estimated arrival: {quote.eta.minMinutes}–{quote.eta.maxMinutes} min · Quote valid 5 min
+                {t(locale, 'etaQuoteNote', { min: quote.eta.minMinutes, max: quote.eta.maxMinutes })}
               </Text>
             </>
           ) : null}
@@ -204,7 +208,7 @@ export default function CheckoutScreen() {
 
       <View style={s.footer}>
         <PrimaryButton
-          label={quote ? `Place order · ${formatINR(quote.totalMinor)}` : 'Review quote'}
+          label={quote ? t(locale, 'placeOrderWithTotal', { amount: formatINR(quote.totalMinor) }) : t(locale, 'reviewQuote')}
           disabled={!quote || loadingQuote}
           loading={placing}
           onPress={placeOrder}

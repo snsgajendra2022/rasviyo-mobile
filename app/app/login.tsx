@@ -6,18 +6,19 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { apiRequest } from '../src/api';
 import { PrimaryButton } from '../src/components/Ui';
 import { useApp } from '../src/context/AppContext';
-import { brand, colors, radius } from '../src/theme';
+import { t } from '../src/i18n';
+import { colors, radius } from '../src/theme';
 
 /**
  * C04–C05: Proper Password Login, Account Registration & Mobile OTP Verification (MySQL backed)
  */
 export default function LoginScreen() {
   const router = useRouter();
-  const { setSession } = useApp();
+  const { locale, setSession } = useApp();
   const [mode, setMode] = useState<'login' | 'register' | 'otp'>('login');
 
   // Password login
-  const [identifier, setIdentifier] = useState('aarav@khanakhajana.in');
+  const [identifier, setIdentifier] = useState('aarav@rasviyo.in');
   const [password, setPassword] = useState('Customer@123');
 
   // Register
@@ -56,7 +57,7 @@ export default function LoginScreen() {
         router.replace('/home');
       }
     } catch (e: any) {
-      Alert.alert('Sign in failed', e.message);
+      Alert.alert(t(locale, 'signInFailed'), e.message);
     } finally {
       setLoading(false);
     }
@@ -74,7 +75,7 @@ export default function LoginScreen() {
       setSession(res.accessToken, res.user);
       router.replace('/home');
     } catch (e: any) {
-      Alert.alert('Verification failed', e.message);
+      Alert.alert(t(locale, 'verificationFailed'), e.message);
     } finally {
       setLoading(false);
     }
@@ -90,7 +91,7 @@ export default function LoginScreen() {
       setSession(res.accessToken, res.user);
       router.replace('/home');
     } catch (e: any) {
-      Alert.alert('Registration failed', e.message);
+      Alert.alert(t(locale, 'registrationFailed'), e.message);
     } finally {
       setLoading(false);
     }
@@ -108,11 +109,11 @@ export default function LoginScreen() {
       setOtp(res.channel === 'EMAIL' ? '' : '123456');
       setHint(
         res.channel === 'EMAIL'
-          ? `OTP sent to ${res.emailMasked}. Check your email inbox.`
+          ? t(locale, 'otpSentEmail', { email: res.emailMasked ?? '' })
           : res.sandboxHint ?? null
       );
     } catch (e: any) {
-      Alert.alert('OTP Error', e.message);
+      Alert.alert(t(locale, 'otpError'), e.message);
     } finally {
       setLoading(false);
     }
@@ -129,7 +130,7 @@ export default function LoginScreen() {
       setSession(res.accessToken, res.user);
       router.replace('/home');
     } catch (e: any) {
-      Alert.alert('Verification failed', e.message);
+      Alert.alert(t(locale, 'verificationFailed'), e.message);
     } finally {
       setLoading(false);
     }
@@ -141,16 +142,16 @@ export default function LoginScreen() {
         <Pressable onPress={() => router.back()} style={s.back}>
           <Ionicons name="arrow-back" size={24} color={colors.ink} />
         </Pressable>
-        <Text style={s.title}>{brand.name} Account</Text>
+        <Text style={s.title}>{t(locale, 'accountHeader', { brand: t(locale, 'brandName') })}</Text>
       </View>
 
       <ScrollView contentContainerStyle={s.body}>
         <View style={s.tabs}>
           {(
             [
-              ['login', 'Sign In'],
-              ['register', 'Sign Up'],
-              ['otp', 'Mobile OTP'],
+              ['login', t(locale, 'signInTab')],
+              ['register', t(locale, 'signUpTab')],
+              ['otp', t(locale, 'mobileOtpTab')],
             ] as const
           ).map(([k, l]) => (
             <Pressable key={k} style={[s.tab, mode === k && s.tabActive]} onPress={() => setMode(k)}>
@@ -161,8 +162,8 @@ export default function LoginScreen() {
 
         {mode === 'login' && mfaChallengeId && (
           <>
-            <Text style={s.label}>Authenticator code</Text>
-            <Text style={s.hint}>Enter the 6-digit code from your authenticator app.</Text>
+            <Text style={s.label}>{t(locale, 'authenticatorCode')}</Text>
+            <Text style={s.hint}>{t(locale, 'authenticatorHint')}</Text>
             <TextInput
               value={mfaCode}
               onChangeText={setMfaCode}
@@ -172,48 +173,48 @@ export default function LoginScreen() {
               placeholder="123456"
             />
             <View style={{ marginTop: 18, gap: 10 }}>
-              <PrimaryButton label="Verify & sign in" loading={loading} onPress={handleMfaVerify} />
-              <PrimaryButton label="Back" variant="secondary" onPress={() => setMfaChallengeId(null)} />
+              <PrimaryButton label={t(locale, 'verifyAndSignIn')} loading={loading} onPress={handleMfaVerify} />
+              <PrimaryButton label={t(locale, 'back')} variant="secondary" onPress={() => setMfaChallengeId(null)} />
             </View>
           </>
         )}
 
         {mode === 'login' && !mfaChallengeId && (
           <>
-            <Text style={s.label}>Email or Mobile Number</Text>
+            <Text style={s.label}>{t(locale, 'emailOrMobile')}</Text>
             <TextInput
               value={identifier}
               onChangeText={setIdentifier}
               autoCapitalize="none"
               style={s.input}
-              placeholder="aarav@khanakhajana.in"
+              placeholder="aarav@rasviyo.in"
             />
-            <Text style={s.label}>Password</Text>
+            <Text style={s.label}>{t(locale, 'passwordLabel')}</Text>
             <TextInput
               value={password}
               onChangeText={setPassword}
               secureTextEntry
               style={s.input}
-              placeholder="Enter password"
+              placeholder={t(locale, 'enterPasswordPlaceholder')}
             />
             <View style={{ marginTop: 18 }}>
-              <PrimaryButton label="Sign In" loading={loading} onPress={handlePasswordLogin} />
+              <PrimaryButton label={t(locale, 'signInTab')} loading={loading} onPress={handlePasswordLogin} />
             </View>
           </>
         )}
 
         {mode === 'register' && (
           <>
-            <Text style={s.label}>Full Name</Text>
-            <TextInput value={name} onChangeText={setName} style={s.input} placeholder="e.g. Aarav Sharma" />
-            <Text style={s.label}>Email</Text>
+            <Text style={s.label}>{t(locale, 'fullNameLabel')}</Text>
+            <TextInput value={name} onChangeText={setName} style={s.input} placeholder={t(locale, 'fullNamePlaceholder')} />
+            <Text style={s.label}>{t(locale, 'emailLabel')}</Text>
             <TextInput value={email} onChangeText={setEmail} autoCapitalize="none" style={s.input} placeholder="you@example.in" />
-            <Text style={s.label}>Mobile Number (+91)</Text>
+            <Text style={s.label}>{t(locale, 'mobileNumberLabel')}</Text>
             <TextInput value={regPhone} onChangeText={setRegPhone} keyboardType="phone-pad" style={s.input} placeholder="9876500001" />
-            <Text style={s.label}>Password (min 6 characters)</Text>
-            <TextInput value={regPassword} onChangeText={setRegPassword} secureTextEntry style={s.input} placeholder="Create password" />
+            <Text style={s.label}>{t(locale, 'passwordMinLabel')}</Text>
+            <TextInput value={regPassword} onChangeText={setRegPassword} secureTextEntry style={s.input} placeholder={t(locale, 'createPasswordPlaceholder')} />
             <View style={{ marginTop: 18 }}>
-              <PrimaryButton label="Create Account" loading={loading} onPress={handleRegister} />
+              <PrimaryButton label={t(locale, 'createAccount')} loading={loading} onPress={handleRegister} />
             </View>
           </>
         )}
@@ -221,22 +222,22 @@ export default function LoginScreen() {
         {mode === 'otp' &&
           (!challengeId ? (
             <>
-              <Text style={s.label}>Email address or Mobile number (+91)</Text>
+              <Text style={s.label}>{t(locale, 'emailOrMobileOtpLabel')}</Text>
               <TextInput
                 value={phone}
                 onChangeText={setPhone}
                 autoCapitalize="none"
                 keyboardType="email-address"
                 style={s.input}
-                placeholder="you@gmail.com or 9876543210"
+                placeholder={t(locale, 'emailOrMobileOtpPlaceholder')}
               />
               <View style={{ marginTop: 18 }}>
-                <PrimaryButton label="Send verification OTP" loading={loading} onPress={requestOtp} />
+                <PrimaryButton label={t(locale, 'sendVerificationOtp')} loading={loading} onPress={requestOtp} />
               </View>
             </>
           ) : (
             <>
-              <Text style={s.label}>Enter 6-digit OTP</Text>
+              <Text style={s.label}>{t(locale, 'enter6DigitOtp')}</Text>
               <TextInput
                 value={otp}
                 onChangeText={setOtp}
@@ -246,8 +247,8 @@ export default function LoginScreen() {
               />
               {hint && <Text style={s.hint}>{hint}</Text>}
               <View style={{ marginTop: 18, gap: 10 }}>
-                <PrimaryButton label="Verify & continue" loading={loading} onPress={verifyOtp} />
-                <PrimaryButton label="Edit mobile number" variant="secondary" onPress={() => setChallengeId(null)} />
+                <PrimaryButton label={t(locale, 'verifyAndContinue')} loading={loading} onPress={verifyOtp} />
+                <PrimaryButton label={t(locale, 'editMobileNumber')} variant="secondary" onPress={() => setChallengeId(null)} />
               </View>
             </>
           ))}

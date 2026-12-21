@@ -8,7 +8,7 @@ async function start() {
   await initMysqlAndHydrate();
   const app = createApp();
   app.listen(port, () => {
-    console.log(`Khana Khajana API v1.1 listening on http://localhost:${port}`);
+    console.log(`Rasviyo API v1.1 listening on http://localhost:${port}`);
   });
 }
 

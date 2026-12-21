@@ -26,7 +26,7 @@ export interface MarketplaceDiscoveryResult {
 
 /**
  * Rasviyo Connect Integration Layer (Specification Section 16 & 17)
- * Connects to the existing Khana Khajana / Rasviyo Connect backend APIs.
+ * Connects to the existing Rasviyo / Rasviyo Connect backend APIs.
  * Never embeds third-party secrets in the mobile app.
  */
 export const rasviyoConnectService = {

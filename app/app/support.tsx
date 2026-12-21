@@ -5,6 +5,8 @@ import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { apiRequest } from '../src/api';
 import { PrimaryButton, StatusBadge } from '../src/components/Ui';
+import { useApp } from '../src/context/AppContext';
+import { formatSupportCategory, t } from '../src/i18n';
 import { colors, radius } from '../src/theme';
 
 const CATEGORIES = ['Missing/wrong item', 'Late delivery', 'Payment / refund', 'Table booking issue', 'Safety'];
@@ -14,6 +16,7 @@ const CATEGORIES = ['Missing/wrong item', 'Late delivery', 'Payment / refund', '
  */
 export default function SupportScreen() {
   const router = useRouter();
+  const { locale } = useApp();
   const [tickets, setTickets] = useState<any[]>([]);
   const [category, setCategory] = useState(CATEGORIES[0]);
   const [message, setMessage] = useState('');
@@ -31,7 +34,7 @@ export default function SupportScreen() {
 
   const submitTicket = async () => {
     if (message.trim().length < 4) {
-      Alert.alert('Describe your issue', 'Please enter a short description so our support team can help.');
+      Alert.alert(t(locale, 'describeIssueTitle'), t(locale, 'describeIssueBody'));
       return;
     }
     setSubmitting(true);
@@ -42,9 +45,9 @@ export default function SupportScreen() {
       });
       setMessage('');
       load();
-      Alert.alert('Ticket created', 'Our support team has received your case.');
+      Alert.alert(t(locale, 'ticketCreatedTitle'), t(locale, 'ticketCreatedBody'));
     } catch (e: any) {
-      Alert.alert('Error', e.message);
+      Alert.alert(t(locale, 'error'), e.message);
     } finally {
       setSubmitting(false);
     }
@@ -56,16 +59,16 @@ export default function SupportScreen() {
         <Pressable onPress={() => router.back()} style={s.back}>
           <Ionicons name="arrow-back" size={24} color={colors.ink} />
         </Pressable>
-        <Text style={s.title}>Help & support</Text>
+        <Text style={s.title}>{t(locale, 'helpAndSupport')}</Text>
       </View>
 
       <ScrollView contentContainerStyle={s.body}>
         <View style={s.card}>
-          <Text style={s.cardTitle}>Raise a support ticket</Text>
+          <Text style={s.cardTitle}>{t(locale, 'raiseSupportTicket')}</Text>
           <View style={s.pills}>
             {CATEGORIES.map((c) => (
               <Pressable key={c} style={[s.pill, category === c && s.pillActive]} onPress={() => setCategory(c)}>
-                <Text style={[s.pillTxt, category === c && { color: '#fff' }]}>{c}</Text>
+                <Text style={[s.pillTxt, category === c && { color: '#fff' }]}>{formatSupportCategory(c, locale)}</Text>
               </Pressable>
             ))}
           </View>
@@ -73,20 +76,20 @@ export default function SupportScreen() {
             value={message}
             onChangeText={setMessage}
             multiline
-            placeholder="Share order/booking reference and what went wrong..."
+            placeholder={t(locale, 'supportPlaceholder')}
             placeholderTextColor={colors.inkMuted}
             style={s.input}
           />
           <View style={{ marginTop: 12 }}>
-            <PrimaryButton label="Submit support request" loading={submitting} onPress={submitTicket} />
+            <PrimaryButton label={t(locale, 'submitSupportRequest')} loading={submitting} onPress={submitTicket} />
           </View>
         </View>
 
-        <Text style={s.section}>Your support cases ({tickets.length})</Text>
+        <Text style={s.section}>{t(locale, 'yourSupportCases', { count: tickets.length })}</Text>
         {tickets.map((tkt) => (
           <View key={tkt.id} style={s.card}>
             <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-              <Text style={s.cardTitle}>{tkt.category}</Text>
+              <Text style={s.cardTitle}>{formatSupportCategory(tkt.category, locale)}</Text>
               <StatusBadge label={tkt.status} tone={tkt.status === 'RESOLVED' ? 'success' : 'warning'} />
             </View>
             {tkt.messages.map((m: any) => (

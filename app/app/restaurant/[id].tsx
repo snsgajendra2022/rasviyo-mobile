@@ -17,7 +17,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { ApiError, apiRequest } from '../../src/api';
 import { DietaryBadge, MiniCartBar, PrimaryButton, StatusBadge } from '../../src/components/Ui';
 import { useApp } from '../../src/context/AppContext';
-import { formatINR } from '../../src/i18n';
+import { formatINR, t } from '../../src/i18n';
 import { colors, radius } from '../../src/theme';
 
 interface MenuItemData {
@@ -47,7 +47,7 @@ interface MenuItemData {
 export default function RestaurantDetail() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
-  const { favorites, toggleFavorite, refreshCart } = useApp();
+  const { locale, favorites, toggleFavorite, refreshCart } = useApp();
 
   const [outlet, setOutlet] = useState<any>(null);
   const [loading, setLoading] = useState(true);
@@ -113,7 +113,7 @@ export default function RestaurantDetail() {
       if (e instanceof ApiError && e.code === 'CART_OUTLET_CONFLICT') {
         setReplacePrompt({ message: e.message, pendingPayload: { ...payload, replaceExisting: true } });
       } else {
-        Alert.alert('Could not add item', e.message);
+        Alert.alert(t(locale, 'couldNotAddItem'), e.message);
       }
     } finally {
       setAdding(false);
@@ -164,15 +164,16 @@ export default function RestaurantDetail() {
   if (!outlet) {
     return (
       <SafeAreaView style={[s.safe, { padding: 20 }]}>
-        <Text style={s.title}>Restaurant not found</Text>
+        <Text style={s.title}>{t(locale, 'restaurantNotFound')}</Text>
         <View style={{ marginTop: 16 }}>
-          <PrimaryButton label="Back to home" onPress={() => router.back()} />
+          <PrimaryButton label={t(locale, 'backToHome')} onPress={() => router.back()} />
         </View>
       </SafeAreaView>
     );
   }
 
   const isFav = favorites.includes(outlet.id);
+  const displayName = locale === 'hi' && outlet.nameHi ? outlet.nameHi : outlet.name;
 
   return (
     <SafeAreaView style={s.safe}>
@@ -189,7 +190,7 @@ export default function RestaurantDetail() {
 
         <View style={s.body}>
           <View style={s.row}>
-            <Text style={s.title}>{outlet.name}</Text>
+            <Text style={s.title}>{displayName}</Text>
             <Pressable onPress={() => setInfoOpen(true)} style={s.infoBtn}>
               <Ionicons name="information-circle-outline" size={22} color={colors.primary} />
             </Pressable>
@@ -198,16 +199,18 @@ export default function RestaurantDetail() {
             ★ {outlet.rating} ({outlet.ratingCount}) · {outlet.cuisines.join(', ')}
           </Text>
           <Text style={s.meta}>
-            {outlet.eta.minMinutes}–{outlet.eta.maxMinutes} min ·{' '}
-            {outlet.deliveryFeeMinor === 0 ? 'Free delivery' : `Delivery ${formatINR(outlet.deliveryFeeMinor)}`} ·{' '}
-            {outlet.hoursLabel}
+            {outlet.eta.minMinutes}–{outlet.eta.maxMinutes} {t(locale, 'minUnit')} ·{' '}
+            {outlet.deliveryFeeMinor === 0
+              ? t(locale, 'freeDelivery')
+              : t(locale, 'deliveryFeeLabel', { amount: formatINR(outlet.deliveryFeeMinor) })}{' '}
+            · {outlet.hoursLabel}
           </Text>
 
           <View style={s.badgeRow}>
             <StatusBadge label={outlet.sourceLabel} tone="primary" />
             {outlet.dineInEnabled && (
               <Pressable onPress={() => router.push('/dining')}>
-                <StatusBadge label="Book a table →" tone="warning" />
+                <StatusBadge label={t(locale, 'bookTableArrow')} tone="warning" />
               </Pressable>
             )}
           </View>
@@ -219,17 +222,17 @@ export default function RestaurantDetail() {
               <TextInput
                 value={menuQuery}
                 onChangeText={setMenuQuery}
-                placeholder="Search in menu"
+                placeholder={t(locale, 'searchInMenu')}
                 placeholderTextColor={colors.inkMuted}
                 style={s.searchInput}
               />
             </View>
             <Pressable style={[s.vegPill, vegOnly && s.vegPillActive]} onPress={() => setVegOnly((v) => !v)}>
-              <Text style={s.vegPillText}>Veg</Text>
+              <Text style={s.vegPillText}>{t(locale, 'vegShort')}</Text>
             </Pressable>
           </View>
 
-          <Text style={s.section}>Menu ({filteredMenu.length})</Text>
+          <Text style={s.section}>{t(locale, 'menuCount', { count: filteredMenu.length })}</Text>
 
           {filteredMenu.map((item) => (
             <View key={item.id} style={[s.itemCard, !item.available && { opacity: 0.55 }]}>
@@ -249,10 +252,10 @@ export default function RestaurantDetail() {
                 >
                   <Text style={s.addText}>
                     {!item.available
-                      ? 'OUT'
+                      ? t(locale, 'outShort')
                       : item.variants.length > 0 || item.modifierGroups.length > 0
-                      ? 'ADD +'
-                      : 'ADD'}
+                      ? t(locale, 'addPlus')
+                      : t(locale, 'addToCart')}
                   </Text>
                 </Pressable>
               </View>
@@ -265,16 +268,14 @@ export default function RestaurantDetail() {
       <Modal visible={infoOpen} transparent animationType="fade">
         <View style={s.modalBg}>
           <View style={s.infoCard}>
-            <Text style={s.sheetTitle}>{outlet.name}</Text>
+            <Text style={s.sheetTitle}>{displayName}</Text>
             <Text style={s.meta}>{outlet.address}</Text>
-            <Text style={s.meta}>Hours: {outlet.hoursLabel}</Text>
-            <Text style={s.meta}>FSSAI License: {outlet.fssaiLicense}</Text>
-            <Text style={s.meta}>Source: {outlet.sourceLabel}</Text>
-            <Text style={s.meta}>
-              Allergen notice: Food preparation details and allergen notices are supplied by the restaurant.
-            </Text>
+            <Text style={s.meta}>{t(locale, 'hoursLabel', { hours: outlet.hoursLabel })}</Text>
+            <Text style={s.meta}>{t(locale, 'fssaiLabel', { license: outlet.fssaiLicense })}</Text>
+            <Text style={s.meta}>{t(locale, 'sourceLabel', { source: outlet.sourceLabel })}</Text>
+            <Text style={s.meta}>{t(locale, 'allergenNoticeText')}</Text>
             <View style={{ marginTop: 16 }}>
-              <PrimaryButton label="Close" onPress={() => setInfoOpen(false)} />
+              <PrimaryButton label={t(locale, 'close')} onPress={() => setInfoOpen(false)} />
             </View>
           </View>
         </View>
@@ -293,7 +294,7 @@ export default function RestaurantDetail() {
             <ScrollView style={{ maxHeight: 380 }}>
               {customItem && customItem.variants.length > 0 && (
                 <View style={s.group}>
-                  <Text style={s.groupTitle}>Choose portion (Required)</Text>
+                  <Text style={s.groupTitle}>{t(locale, 'choosePortionRequired')}</Text>
                   {customItem.variants.map((v) => (
                     <Pressable
                       key={v.id}
@@ -307,7 +308,7 @@ export default function RestaurantDetail() {
                       />
                       <Text style={s.optionLabel}>{v.label}</Text>
                       <Text style={s.optionPrice}>
-                        {v.priceDeltaMinor > 0 ? `+${formatINR(v.priceDeltaMinor)}` : 'Included'}
+                        {v.priceDeltaMinor > 0 ? `+${formatINR(v.priceDeltaMinor)}` : t(locale, 'included')}
                       </Text>
                     </Pressable>
                   ))}
@@ -317,7 +318,7 @@ export default function RestaurantDetail() {
               {customItem?.modifierGroups.map((g) => (
                 <View key={g.id} style={s.group}>
                   <Text style={s.groupTitle}>
-                    {g.label} ({g.required ? `Select ${g.minSelect}` : `Up to ${g.maxSelect}`})
+                    {g.label} ({g.required ? t(locale, 'selectCount', { count: g.minSelect }) : t(locale, 'upToCount', { count: g.maxSelect })})
                   </Text>
                   {g.options.map((o) => {
                     const checked = selectedModifiers.includes(o.id);
@@ -334,7 +335,7 @@ export default function RestaurantDetail() {
                         />
                         <Text style={s.optionLabel}>{o.label}</Text>
                         <Text style={s.optionPrice}>
-                          {o.priceDeltaMinor > 0 ? `+${formatINR(o.priceDeltaMinor)}` : 'Free'}
+                          {o.priceDeltaMinor > 0 ? `+${formatINR(o.priceDeltaMinor)}` : t(locale, 'free')}
                         </Text>
                       </Pressable>
                     );
@@ -345,7 +346,7 @@ export default function RestaurantDetail() {
 
             <View style={{ marginTop: 14 }}>
               <PrimaryButton
-                label={`Add item · ${formatINR(computedCustomPrice)}`}
+                label={t(locale, 'addItemWithPrice', { price: formatINR(computedCustomPrice) })}
                 loading={adding}
                 onPress={() =>
                   customItem &&
@@ -366,19 +367,19 @@ export default function RestaurantDetail() {
       <Modal visible={Boolean(replacePrompt)} transparent animationType="fade">
         <View style={s.modalBg}>
           <View style={s.infoCard}>
-            <Text style={s.sheetTitle}>Replace existing cart?</Text>
+            <Text style={s.sheetTitle}>{t(locale, 'replaceCartTitle')}</Text>
             <Text style={s.meta}>{replacePrompt?.message}</Text>
             <View style={{ flexDirection: 'row', gap: 10, marginTop: 18 }}>
               <View style={{ flex: 1 }}>
                 <PrimaryButton
-                  label="Keep existing"
+                  label={t(locale, 'keepExisting')}
                   variant="secondary"
                   onPress={() => setReplacePrompt(null)}
                 />
               </View>
               <View style={{ flex: 1 }}>
                 <PrimaryButton
-                  label="Replace cart"
+                  label={t(locale, 'replaceCart')}
                   loading={adding}
                   onPress={() => replacePrompt && submitAddToCart(replacePrompt.pendingPayload)}
                 />

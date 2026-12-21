@@ -1,10 +1,10 @@
-# Khana Khajana — Deployment, Migrations & Rollback Guide
+# Rasviyo — Deployment, Migrations & Rollback Guide
 
 ## 1. Environment Variables (`backend/.env`)
 Required for production:
 - `PORT=4000`
 - `NODE_ENV=production` (automatically disables the `x-demo-user-id` dev fallback header)
-- `MYSQL_HOST`, `MYSQL_PORT`, `MYSQL_USER`, `MYSQL_PASSWORD`, `MYSQL_DATABASE=khana_khajana`
+- `MYSQL_HOST`, `MYSQL_PORT`, `MYSQL_USER`, `MYSQL_PASSWORD`, `MYSQL_DATABASE=rasviyo`
 - `PLATFORM_SECRET_KEY` (32+ random bytes used for AES-256-GCM credential vault encryption — store in KMS / Secret Manager)
 - `PAYMENT_WEBHOOK_SECRET` (HMAC secret for payment webhooks)
 - `SUPER_ADMIN_PASSWORD` & `SUPER_ADMIN_TOTP_SECRET` (rotate before production launch)
@@ -15,7 +15,7 @@ Required for production:
 - Automatically applied idempotently (`CREATE TABLE IF NOT EXISTS`) on backend startup via `initMysqlAndHydrate()`.
 - To roll back Migration 002 without touching original blueprint tables:
   ```bash
-  mysql -h 127.0.0.1 -u root khana_khajana < backend/sql/migrations/002_universal_platform_integrations.down.sql
+  mysql -h 127.0.0.1 -u root rasviyo < backend/sql/migrations/002_universal_platform_integrations.down.sql
   ```
 
 ## 3. Running Locally

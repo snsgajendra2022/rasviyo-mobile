@@ -11,7 +11,7 @@ export type PlatformStatus =
   | 'FAILED';
 
 export type PlatformCategory =
-  | 'DIRECT_KHANA_KHAJANA'
+  | 'DIRECT_RASVIYO'
   | 'AGGREGATOR_MARKETPLACE'
   | 'ONDC_NETWORK'
   | 'RESTAURANT_WEBSITE'
@@ -52,7 +52,7 @@ export type PlatformCapabilityKey =
 
 export type AuthorizationStatus = 'AUTHORIZED' | 'SANDBOX_DEMO' | 'PENDING_AUTHORIZATION' | 'REVOKED';
 
-export type DeliveryOwner = 'KHANA_KHAJANA' | 'RESTAURANT' | 'EXTERNAL_PLATFORM';
+export type DeliveryOwner = 'RASVIYO' | 'RESTAURANT' | 'EXTERNAL_PLATFORM';
 
 export type NormalizedOrderStatus =
   | 'PAYMENT_PENDING'
@@ -565,7 +565,7 @@ export interface UniversalOrder {
   externalStatus: string | null;
   deliveryOwner: DeliveryOwner;
   fulfillmentMode: FulfillmentMode;
-  paymentModel: 'KHANA_KHAJANA' | 'DIRECT_RESTAURANT' | 'EXTERNAL_PLATFORM' | 'EXTERNAL_CHECKOUT';
+  paymentModel: 'RASVIYO' | 'DIRECT_RESTAURANT' | 'EXTERNAL_PLATFORM' | 'EXTERNAL_CHECKOUT';
   paymentMethod: 'UPI' | 'CARD' | 'COD' | 'WALLET' | 'EXTERNAL';
   paymentState: 'PENDING' | 'CAPTURED' | 'COD_DUE' | 'COD_COLLECTED' | 'FAILED' | 'REFUNDED';
   currency: CurrencyCode;

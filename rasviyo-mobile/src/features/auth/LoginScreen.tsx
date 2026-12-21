@@ -26,7 +26,7 @@ export function LoginScreen({ navigation, route }: Props) {
   const [mode, setMode] = useState<'mobile' | 'email'>(route.params?.mode ?? 'mobile');
   const [countryCode, setCountryCode] = useState('+91');
   const [mobile, setMobile] = useState('9876543210');
-  const [email, setEmail] = useState('aarav@khanakhajana.in');
+  const [email, setEmail] = useState('aarav@rasviyo.in');
   const [password, setPassword] = useState('Customer@123');
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(false);

@@ -5,12 +5,12 @@ export const openapiRouter = Router();
 export const OPENAPI_SPEC = {
   openapi: '3.0.3',
   info: {
-    title: 'Khana Khajana Universal Food Marketplace & Platform Integration API',
+    title: 'Rasviyo Universal Food Marketplace & Platform Integration API',
     version: '2.0.0',
     description:
       'Centralized multi-platform food commerce, global geographical hierarchy, universal restaurant master, multi-platform price comparison, order routing (Models A–E), sync engine, encrypted credential vault, and Super Admin analytics API.',
   },
-  servers: [{ url: '/api/v1', description: 'Khana Khajana API v1' }],
+  servers: [{ url: '/api/v1', description: 'Rasviyo API v1' }],
   components: {
     securitySchemes: {
       BearerAuth: { type: 'http', scheme: 'bearer', bearerFormat: 'SessionToken' },
@@ -21,7 +21,7 @@ export const OPENAPI_SPEC = {
         properties: {
           id: { type: 'string', example: 'plat_direct_kk' },
           code: { type: 'string', example: 'KK_DIRECT' },
-          name: { type: 'string', example: 'Khana Khajana Direct Network' },
+          name: { type: 'string', example: 'Rasviyo Direct Network' },
           status: {
             type: 'string',
             enum: ['CONNECTED', 'DISCONNECTED', 'SYNCHRONIZING', 'AUTH_EXPIRED', 'CONFIG_REQUIRED', 'RATE_LIMITED', 'MAINTENANCE', 'FAILED'],
@@ -247,7 +247,7 @@ export const OPENAPI_SPEC = {
     '/marketplace/orders/{orderId}/tracking': {
       get: {
         tags: ['Customer — Universal Marketplace Discovery & Ordering'],
-        summary: 'Honest universal delivery tracking across Khana Khajana, Restaurant, and External delivery owners',
+        summary: 'Honest universal delivery tracking across Rasviyo, Restaurant, and External delivery owners',
         security: [{ BearerAuth: [] }],
         responses: { '200': { description: 'Delivery tracking status & timeline' } },
       },
@@ -265,13 +265,13 @@ openapiRouter.get('/docs', (_req, res) => {
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <title>Khana Khajana — OpenAPI / Swagger Docs</title>
+  <title>Rasviyo — OpenAPI / Swagger Docs</title>
   <link rel="stylesheet" href="https://unpkg.com/swagger-ui-dist@5/swagger-ui.css" />
   <style>body{margin:0;background:#FBF8F1;font-family:Inter,system-ui,sans-serif}.topbar-kk{background:#502B57;color:#fff;padding:14px 24px;display:flex;justify-content:space-between;align-items:center}a{color:#F4B54B;font-weight:700}</style>
 </head>
 <body>
   <div class="topbar-kk">
-    <strong>Khana Khajana Universal Platform Integration API (OpenAPI 3.0.3)</strong>
+    <strong>Rasviyo Universal Platform Integration API (OpenAPI 3.0.3)</strong>
     <a href="/api/openapi.json" target="_blank">Download OpenAPI JSON</a>
   </div>
   <div id="swagger-ui"></div>

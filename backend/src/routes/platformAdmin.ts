@@ -369,7 +369,7 @@ platformAdminRouter.post(
     platformDb.webhooks.set(`wh_${id}`, {
       id: `wh_${id}`,
       platformId: id,
-      webhookUrl: d.webhookUrl || `https://api.khanakhajana.in/api/v1/webhooks/platforms/${id}`,
+      webhookUrl: d.webhookUrl || `https://api.rasviyo.in/api/v1/webhooks/platforms/${id}`,
       encryptedSigningSecret: encryptSecret(whSecret),
       maskedSecret: maskSecret(whSecret),
       verifySignature: true,
@@ -1342,7 +1342,7 @@ platformAdminRouter.get('/admin/reports/analytics', requirePermission('REPORTING
 platformAdminRouter.get('/admin/reports/export.csv', requirePermission('REPORTING_VIEW'), (req, res) => {
   const type = String(req.query.type ?? 'orders');
   res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-  res.setHeader('Content-Disposition', `attachment; filename="khana-khajana-${type}.csv"`);
+  res.setHeader('Content-Disposition', `attachment; filename="rasviyo-${type}.csv"`);
 
   if (type === 'api-usage') {
     const header = 'PlatformCode,PlatformName,Status,IsSandbox,TotalRequests,Successful,Failed,AvgLatencyMs\n';

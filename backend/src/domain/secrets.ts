@@ -7,7 +7,7 @@ import crypto from 'node:crypto';
  */
 
 const ALGO = 'aes-256-gcm';
-const FALLBACK_DEV_KEY = 'khana-khajana-local-sandbox-vault-key-rotate-in-prod';
+const FALLBACK_DEV_KEY = 'rasviyo-local-sandbox-vault-key-rotate-in-prod';
 
 let warnedFallback = false;
 

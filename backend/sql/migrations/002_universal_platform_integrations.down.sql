@@ -1,5 +1,5 @@
 -- Rollback for Migration 002: Universal Platform Integration & Global Geography Schema
--- Preserves all original Khana Khajana tables from sql/schema.sql.
+-- Preserves all original Rasviyo tables from sql/schema.sql.
 
 DROP TABLE IF EXISTS platform_state_snapshots;
 DROP TABLE IF EXISTS integration_audit_logs;

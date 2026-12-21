@@ -7,8 +7,8 @@ This file provides repository-specific guidance for AI coding agents working on 
 - **Working Brand Name**: `Rasviyo` (pending formal trademark and domain clearance)
 - **Tagline**: `One App. Endless Flavours.`
 - **Centralized Branding**: Never hardcode brand strings across components. Always read from `src/config/brand.ts`.
-- **Package Identifiers**: Keep `com.khanakhajana.app` in `app.config.ts` until formal app-store migration approval is granted.
-- **Preserved Monorepo Services**: Do not alter or delete the sibling Khana Khajana backend (`../backend`), web frontend (`../frontend`), or restaurant/delivery apps (`../app`).
+- **Package Identifiers**: Keep `com.rasviyo.app` in `app.config.ts` until formal app-store migration approval is granted.
+- **Preserved Monorepo Services**: Do not alter or delete the sibling Rasviyo backend (`../backend`), web frontend (`../frontend`), or restaurant/delivery apps (`../app`).
 
 ## Design System Rules
 

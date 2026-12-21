@@ -1,4 +1,4 @@
--- Migration 002: Khana Khajana Universal Platform Integration & Global Geography Schema
+-- Migration 002: Rasviyo Universal Platform Integration & Global Geography Schema
 -- Preserves existing MySQL 8/9 tables from sql/schema.sql and adds all 47 marketplace integration entities.
 
 CREATE TABLE IF NOT EXISTS countries (

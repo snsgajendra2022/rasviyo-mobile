@@ -1,4 +1,4 @@
-package com.khanakhajana.app
+package com.rasviyo.app
 
 import android.app.Application
 import android.content.res.Configuration

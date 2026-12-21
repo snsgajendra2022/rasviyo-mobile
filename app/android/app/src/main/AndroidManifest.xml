@@ -24,8 +24,8 @@
         <action android:name="android.intent.action.VIEW"/>
         <category android:name="android.intent.category.DEFAULT"/>
         <category android:name="android.intent.category.BROWSABLE"/>
-        <data android:scheme="khanakhajana"/>
-        <data android:scheme="com.khanakhajana.app"/>
+        <data android:scheme="rasviyo"/>
+        <data android:scheme="com.rasviyo.app"/>
       </intent-filter>
     </activity>
   </application>

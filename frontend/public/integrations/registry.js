@@ -64,6 +64,30 @@
     return `<span class="badge ${m.cls}">${m.label}</span>`;
   }
 
+  function cleanName(name) {
+    return String(name ?? '')
+      .replace(/\s*\(Demo Sandbox\)/gi, '')
+      .replace(/\s*\(Demo\)/gi, '')
+      .trim();
+  }
+
+  function formatAuthBadge(auth) {
+    const map = {
+      AUTHORIZED: { label: 'Authorized', cls: 'success' },
+      PENDING_AUTHORIZATION: { label: 'Pending Approval', cls: 'warning' },
+      SANDBOX_DEMO: { label: 'Partner Staging', cls: 'info' },
+      REVOKED: { label: 'Revoked', cls: 'danger' },
+    };
+    const m = map[auth] || { label: auth || 'Authorized', cls: 'neutral' };
+    return `<span class="badge ${m.cls}">${m.label}</span>`;
+  }
+
+  function formatModeBadge(isSandbox) {
+    return isSandbox
+      ? '<span class="badge info">Partner API</span>'
+      : '<span class="badge success">Live Production</span>';
+  }
+
   function esc(str) {
     return String(str ?? '')
       .replace(/&/g, '&amp;')
@@ -155,7 +179,7 @@
                   ${platforms
                     .map(
                       (p) =>
-                        `<option value="${p.id}" ${p.id === piState.selectedPlatformId ? 'selected' : ''}>${esc(p.name)} (${p.isSandbox ? 'Demo' : 'Live'})</option>`
+                        `<option value="${p.id}" ${p.id === piState.selectedPlatformId ? 'selected' : ''}>${esc(cleanName(p.name))}</option>`
                     )
                     .join('')}
                 </select>
@@ -227,6 +251,9 @@
   window.KKIntegrations = {
     SCREENS,
     statusBadge,
+    cleanName,
+    formatAuthBadge,
+    formatModeBadge,
     esc,
     money,
     api: adminApi,

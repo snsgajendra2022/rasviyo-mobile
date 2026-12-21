@@ -1,24 +1,27 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Alert, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { apiRequest } from '../src/api';
 import { PrimaryButton, StatusBadge } from '../src/components/Ui';
-import { formatINR } from '../src/i18n';
+import { useApp } from '../src/context/AppContext';
+import { formatINR, formatOrderStatus, formatReservationStatus, t } from '../src/i18n';
 import { colors, radius } from '../src/theme';
 
 /**
- * R05–R36: Khana Khajana Restaurant Partner Portal (Orders, Kitchen Queue, Reservations, Connected Channels)
+ * R05–R36: Rasviyo Restaurant Partner Portal (Orders, Kitchen Queue, Reservations, Connected Channels)
  */
 export default function PartnerPortalScreen() {
   const router = useRouter();
+  const { locale } = useApp();
   const [outlets, setOutlets] = useState<any[]>([]);
   const [selectedOutletId, setSelectedOutletId] = useState('r1');
   const [orders, setOrders] = useState<any[]>([]);
   const [reservations, setReservations] = useState<any[]>([]);
   const [connections, setConnections] = useState<any[]>([]);
   const [tab, setTab] = useState<'orders' | 'reservations' | 'connectors'>('orders');
+  const [orderFilter, setOrderFilter] = useState<'ALL' | 'SUBMITTED' | 'ACCEPTED' | 'PREPARING' | 'READY_FOR_PICKUP'>('ALL');
   const [loading, setLoading] = useState(false);
 
   const load = useCallback(async () => {
@@ -37,17 +40,22 @@ export default function PartnerPortalScreen() {
       setReservations(resData.reservations);
       setConnections(connRes);
     } catch (e: any) {
-      Alert.alert('Partner load error', e.message);
+      Alert.alert(t(locale, 'partnerLoadError'), e.message);
     } finally {
       setLoading(false);
     }
-  }, [selectedOutletId]);
+  }, [selectedOutletId, locale]);
 
   useEffect(() => {
     load();
   }, [load]);
 
   const currentOutlet = outlets.find((o) => o.id === selectedOutletId);
+  const activeOrders = orders.filter((o) => ['SUBMITTED', 'ACCEPTED', 'PREPARING', 'READY_FOR_PICKUP'].includes(o.orderState));
+  const filteredOrders = useMemo(
+    () => (orderFilter === 'ALL' ? orders : orders.filter((o) => o.orderState === orderFilter)),
+    [orders, orderFilter],
+  );
 
   const toggleOutletOpen = async () => {
     if (!currentOutlet) return;
@@ -68,7 +76,7 @@ export default function PartnerPortalScreen() {
       });
       load();
     } catch (e: any) {
-      Alert.alert('Transition rejected', e.message);
+      Alert.alert(t(locale, 'transitionRejected'), e.message);
     }
   };
 
@@ -81,7 +89,7 @@ export default function PartnerPortalScreen() {
       });
       load();
     } catch (e: any) {
-      Alert.alert('Booking error', e.message);
+      Alert.alert(t(locale, 'bookingError'), e.message);
     }
   };
 
@@ -91,10 +99,10 @@ export default function PartnerPortalScreen() {
         method: 'POST',
         asDemoUser: 'u_partner_1',
       });
-      Alert.alert('Sync complete', `Synchronized ${res.syncedItems} catalog items.`);
+      Alert.alert(t(locale, 'syncCompleteTitle'), t(locale, 'syncCompleteBody', { count: res.syncedItems }));
       load();
     } catch (e: any) {
-      Alert.alert('Sync failed', e.message);
+      Alert.alert(t(locale, 'syncFailed'), e.message);
     }
   };
 
@@ -105,13 +113,13 @@ export default function PartnerPortalScreen() {
           <Ionicons name="arrow-back" size={24} color={colors.ink} />
         </Pressable>
         <View style={{ flex: 1 }}>
-          <Text style={s.title}>Partner Portal</Text>
-          <Text style={s.sub}>Outlet kitchen, reservations & POS sync</Text>
+          <Text style={s.title}>{t(locale, 'partnerTitle')}</Text>
+          <Text style={s.sub}>{t(locale, 'partnerSubtitle')}</Text>
         </View>
         {currentOutlet && (
           <Pressable onPress={toggleOutletOpen}>
             <StatusBadge
-              label={currentOutlet.isOpen ? 'OPEN' : 'PAUSED'}
+              label={currentOutlet.isOpen ? t(locale, 'statusOpen') : t(locale, 'statusPaused')}
               tone={currentOutlet.isOpen ? 'success' : 'error'}
             />
           </Pressable>
@@ -135,9 +143,9 @@ export default function PartnerPortalScreen() {
       <View style={s.tabs}>
         {(
           [
-            ['orders', `Orders (${orders.length})`],
-            ['reservations', `Tables (${reservations.length})`],
-            ['connectors', `POS/Links (${connections.length})`],
+            ['orders', t(locale, 'partnerOrdersTab', { count: orders.length })],
+            ['reservations', t(locale, 'partnerTablesTab', { count: reservations.length })],
+            ['connectors', t(locale, 'partnerPosTab', { count: connections.length })],
           ] as const
         ).map(([k, l]) => (
           <Pressable key={k} style={[s.tab, tab === k && s.tabActive]} onPress={() => setTab(k)}>
@@ -150,83 +158,102 @@ export default function PartnerPortalScreen() {
         contentContainerStyle={s.body}
         refreshControl={<RefreshControl refreshing={loading} onRefresh={load} tintColor={colors.primary} />}
       >
-        {tab === 'orders' &&
-          (orders.length === 0 ? (
-            <Text style={s.empty}>No orders for this outlet yet. Place an order as a customer to test!</Text>
-          ) : (
-            orders.map((o) => (
-              <View key={o.id} style={s.card}>
-                <View style={s.row}>
-                  <Text style={s.cardTitle}>
-                    {o.publicRef} · {formatINR(o.totalMinor)}
-                  </Text>
-                  <StatusBadge label={o.orderState} tone="warning" />
-                </View>
-                <Text style={s.sub}>
-                  {o.lines.map((l: any) => `${l.quantity}× ${l.name}`).join(', ')}
-                </Text>
-                <Text style={s.sub}>
-                  Pickup Code: {o.pickupCode} · Payment: {o.paymentMethod} ({o.paymentState})
-                </Text>
-
-                <View style={s.btnRow}>
-                  {o.orderState === 'SUBMITTED' && (
-                    <>
-                      <View style={{ flex: 1 }}>
-                        <PrimaryButton label="Accept" onPress={() => orderAction(o.id, 'accept')} />
-                      </View>
-                      <View style={{ flex: 1 }}>
-                        <PrimaryButton label="Reject" variant="danger" onPress={() => orderAction(o.id, 'reject')} />
-                      </View>
-                    </>
-                  )}
-                  {o.orderState === 'ACCEPTED' && (
-                    <View style={{ flex: 1 }}>
-                      <PrimaryButton
-                        label="Start Preparing"
-                        onPress={() => orderAction(o.id, 'start-preparation')}
-                      />
-                    </View>
-                  )}
-                  {o.orderState === 'PREPARING' && (
-                    <View style={{ flex: 1 }}>
-                      <PrimaryButton label="Mark Ready for Pickup" onPress={() => orderAction(o.id, 'ready')} />
-                    </View>
-                  )}
-                </View>
+        {tab === 'orders' && (
+          <>
+            <View style={s.queueHero}>
+              <View style={s.queueHeroCopy}>
+                <Text style={s.queueEyebrow}>KITCHEN QUEUE</Text>
+                <Text style={s.queueTitle}>{activeOrders.length} active {activeOrders.length === 1 ? 'order' : 'orders'}</Text>
+                <Text style={s.queueSub}>Review, prepare and hand off orders from one place.</Text>
               </View>
-            ))
-          ))}
+              <View style={s.queueIcon}><Ionicons name="flame" size={25} color={colors.primary} /></View>
+            </View>
+
+            <View style={s.orderStats}>
+              <OrderStat label="New" value={orders.filter((o) => o.orderState === 'SUBMITTED').length} tone="new" />
+              <OrderStat label="Preparing" value={orders.filter((o) => o.orderState === 'PREPARING').length} tone="prep" />
+              <OrderStat label="Ready" value={orders.filter((o) => o.orderState === 'READY_FOR_PICKUP').length} tone="ready" />
+            </View>
+
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.filterBar}>
+              {([
+                ['ALL', 'All orders'], ['SUBMITTED', 'New'], ['ACCEPTED', 'Accepted'], ['PREPARING', 'Preparing'], ['READY_FOR_PICKUP', 'Ready'],
+              ] as const).map(([key, label]) => (
+                <Pressable key={key} style={[s.filterChip, orderFilter === key && s.filterChipActive]} onPress={() => setOrderFilter(key)}>
+                  <Text style={[s.filterChipText, orderFilter === key && s.filterChipTextActive]}>{label}</Text>
+                </Pressable>
+              ))}
+            </ScrollView>
+
+            {orders.length === 0 ? (
+              <View style={s.emptyCard}>
+                <View style={s.emptyIcon}><Ionicons name="receipt-outline" size={27} color={colors.primary} /></View>
+                <Text style={s.emptyTitle}>No orders yet</Text>
+                <Text style={s.empty}>{t(locale, 'noOutletOrders')}</Text>
+                <Text style={s.emptyHint}>New orders will appear here automatically.</Text>
+              </View>
+            ) : filteredOrders.length === 0 ? (
+              <View style={s.emptyCard}><Text style={s.emptyTitle}>No matching orders</Text><Text style={s.empty}>Try another status filter.</Text></View>
+            ) : filteredOrders.map((o) => {
+              const nextAction = o.orderState === 'SUBMITTED' ? 'accept' : o.orderState === 'ACCEPTED' ? 'start-preparation' : o.orderState === 'PREPARING' ? 'ready' : null;
+              return (
+                <View key={o.id} style={s.orderCard}>
+                  <View style={s.orderHeader}>
+                    <View><Text style={s.orderRef}>{o.publicRef}</Text><Text style={s.orderTime}>{o.createdAt ? new Date(o.createdAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : 'Just now'}</Text></View>
+                    <StatusBadge label={formatOrderStatus(o.orderState, locale)} tone={o.orderState === 'READY_FOR_PICKUP' ? 'success' : o.orderState === 'SUBMITTED' ? 'warning' : 'primary'} />
+                  </View>
+                  <View style={s.orderDivider} />
+                  <View style={s.itemList}>{o.lines.map((line: any) => (
+                    <View key={`${o.id}-${line.itemId ?? line.name}`} style={s.itemRow}>
+                      <View style={s.qtyBubble}><Text style={s.qtyText}>{line.quantity}</Text></View>
+                      <Text style={s.itemName} numberOfLines={2}>{line.name}</Text>
+                      <Text style={s.itemPrice}>{formatINR(line.lineTotalMinor ?? line.unitPriceMinor * line.quantity)}</Text>
+                    </View>
+                  ))}</View>
+                  <View style={s.orderMetaRow}><Text style={s.metaPill}>{o.fulfillmentMode === 'PICKUP' ? 'Pickup' : 'Delivery'}</Text><Text style={s.metaPill}>{o.paymentMethod} · {o.paymentState}</Text><Text style={s.total}>{formatINR(o.totalMinor)}</Text></View>
+                  {o.pickupCode && <Text style={s.pickupCode}>Pickup code <Text style={s.pickupCodeValue}>{o.pickupCode}</Text></Text>}
+                  {o.orderState === 'SUBMITTED' ? (
+                    <View style={s.btnRow}><View style={{ flex: 1 }}><PrimaryButton label={t(locale, 'accept')} onPress={() => orderAction(o.id, 'accept')} /></View><Pressable style={s.rejectButton} onPress={() => orderAction(o.id, 'reject')}><Text style={s.rejectText}>{t(locale, 'reject')}</Text></Pressable></View>
+                  ) : nextAction ? (
+                    <View style={s.actionButton}><PrimaryButton label={nextAction === 'start-preparation' ? t(locale, 'startPreparing') : t(locale, 'markReadyForPickup')} onPress={() => orderAction(o.id, nextAction)} /></View>
+                  ) : (
+                    <View style={s.completedRow}><Ionicons name="checkmark-circle" size={17} color={colors.success} /><Text style={s.completedText}>Waiting for handoff</Text></View>
+                  )}
+                </View>
+              );
+            })}
+          </>
+        )}
 
         {tab === 'reservations' &&
           (reservations.length === 0 ? (
-            <Text style={s.empty}>No table reservations for this outlet yet.</Text>
+            <Text style={s.empty}>{t(locale, 'noOutletReservations')}</Text>
           ) : (
             reservations.map((r) => (
               <View key={r.id} style={s.card}>
                 <View style={s.row}>
                   <Text style={s.cardTitle}>
-                    {r.guestName} · {r.partySize} guests
+                    {r.guestName} · {t(locale, 'guestsCount', { count: r.partySize })}
                   </Text>
-                  <StatusBadge label={r.status} tone="primary" />
+                  <StatusBadge label={formatReservationStatus(r.status, locale)} tone="primary" />
                 </View>
                 <Text style={s.sub}>
-                  {r.publicRef} · {r.date} at {r.slotLabel}
+                  {r.publicRef} · {r.date} · {r.slotLabel}
                 </Text>
                 <View style={s.btnRow}>
                   {r.status === 'CONFIRMATION_PENDING' && (
                     <View style={{ flex: 1 }}>
-                      <PrimaryButton label="Confirm" onPress={() => reservationStatus(r.id, 'CONFIRMED')} />
+                      <PrimaryButton label={t(locale, 'confirm')} onPress={() => reservationStatus(r.id, 'CONFIRMED')} />
                     </View>
                   )}
                   {r.status === 'CONFIRMED' && (
                     <View style={{ flex: 1 }}>
-                      <PrimaryButton label="Mark Seated" onPress={() => reservationStatus(r.id, 'SEATED')} />
+                      <PrimaryButton label={t(locale, 'markSeated')} onPress={() => reservationStatus(r.id, 'SEATED')} />
                     </View>
                   )}
                   {r.status === 'SEATED' && (
                     <View style={{ flex: 1 }}>
-                      <PrimaryButton label="Complete" onPress={() => reservationStatus(r.id, 'COMPLETED')} />
+                      <PrimaryButton label={t(locale, 'complete')} onPress={() => reservationStatus(r.id, 'COMPLETED')} />
                     </View>
                   )}
                 </View>
@@ -244,14 +271,24 @@ export default function PartnerPortalScreen() {
               <Text style={s.sub}>
                 {c.outletName} · {c.connectorClass} · Host: {c.endpointHost}
               </Text>
-              <Text style={s.sub}>Capabilities: {c.capabilities.join(', ')}</Text>
+              <Text style={s.sub}>{t(locale, 'capabilitiesLabel', { caps: c.capabilities.join(', ') })}</Text>
               <View style={{ marginTop: 10 }}>
-                <PrimaryButton label="Run Catalog Sync" variant="secondary" onPress={() => syncConnector(c.id)} />
+                <PrimaryButton label={t(locale, 'runCatalogSync')} variant="secondary" onPress={() => syncConnector(c.id)} />
               </View>
             </View>
           ))}
       </ScrollView>
     </SafeAreaView>
+  );
+}
+
+function OrderStat({ label, value, tone }: { label: string; value: number; tone: 'new' | 'prep' | 'ready' }) {
+  const tint = tone === 'new' ? colors.warning : tone === 'prep' ? colors.primary : colors.success;
+  return (
+    <View style={s.statCard}>
+      <Text style={[s.statValue, { color: tint }]}>{value}</Text>
+      <Text style={s.statLabel}>{label}</Text>
+    </View>
   );
 }
 
@@ -296,4 +333,44 @@ const s = StyleSheet.create({
   cardTitle: { fontSize: 16, fontWeight: '800', color: colors.ink, flex: 1 },
   btnRow: { flexDirection: 'row', gap: 10, marginTop: 12 },
   empty: { textAlign: 'center', color: colors.inkSecondary, marginTop: 28, fontSize: 14 },
+  queueHero: { backgroundColor: colors.primarySoft, borderRadius: radius.lg, padding: 16, flexDirection: 'row', alignItems: 'center', marginBottom: 2 },
+  queueHeroCopy: { flex: 1 },
+  queueEyebrow: { fontSize: 11, letterSpacing: 1, fontWeight: '800', color: colors.primary },
+  queueTitle: { fontSize: 20, fontWeight: '800', color: colors.ink, marginTop: 3 },
+  queueSub: { fontSize: 12, lineHeight: 17, color: colors.inkSecondary, marginTop: 3 },
+  queueIcon: { width: 48, height: 48, borderRadius: 16, backgroundColor: colors.surface, alignItems: 'center', justifyContent: 'center' },
+  orderStats: { flexDirection: 'row', gap: 8 },
+  statCard: { flex: 1, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.line, borderRadius: radius.md, paddingVertical: 10, paddingHorizontal: 12 },
+  statValue: { fontSize: 21, fontWeight: '800' },
+  statLabel: { fontSize: 11, color: colors.inkSecondary, marginTop: 2, fontWeight: '600' },
+  filterBar: { gap: 8, paddingVertical: 4 },
+  filterChip: { paddingHorizontal: 13, paddingVertical: 8, borderRadius: radius.pill, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.line },
+  filterChipActive: { backgroundColor: colors.ink, borderColor: colors.ink },
+  filterChipText: { fontSize: 12, fontWeight: '700', color: colors.inkSecondary },
+  filterChipTextActive: { color: '#FFFFFF' },
+  orderCard: { backgroundColor: colors.surface, borderRadius: radius.lg, padding: 16, borderWidth: 1, borderColor: colors.line, shadowColor: '#18201D', shadowOpacity: 0.04, shadowRadius: 8, elevation: 1 },
+  orderHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 10 },
+  orderRef: { fontSize: 17, fontWeight: '800', color: colors.ink },
+  orderTime: { fontSize: 11, color: colors.inkMuted, marginTop: 3 },
+  orderDivider: { height: 1, backgroundColor: colors.divider, marginVertical: 12 },
+  itemList: { gap: 10 },
+  itemRow: { flexDirection: 'row', alignItems: 'center', gap: 9 },
+  qtyBubble: { width: 26, height: 26, borderRadius: 8, backgroundColor: colors.primarySoft, alignItems: 'center', justifyContent: 'center' },
+  qtyText: { color: colors.primary, fontSize: 12, fontWeight: '800' },
+  itemName: { flex: 1, color: colors.ink, fontSize: 14, fontWeight: '600' },
+  itemPrice: { color: colors.inkSecondary, fontSize: 13, fontWeight: '600' },
+  orderMetaRow: { flexDirection: 'row', alignItems: 'center', gap: 7, marginTop: 14 },
+  metaPill: { backgroundColor: colors.surfaceSecondary, borderRadius: 6, paddingHorizontal: 8, paddingVertical: 5, color: colors.inkSecondary, fontSize: 10, fontWeight: '700' },
+  total: { marginLeft: 'auto', color: colors.ink, fontSize: 16, fontWeight: '800' },
+  pickupCode: { color: colors.inkSecondary, fontSize: 12, marginTop: 10 },
+  pickupCodeValue: { color: colors.primary, fontWeight: '800', letterSpacing: 1 },
+  actionButton: { marginTop: 13 },
+  rejectButton: { minHeight: 48, paddingHorizontal: 16, borderRadius: radius.md, backgroundColor: colors.errorSoft, alignItems: 'center', justifyContent: 'center' },
+  rejectText: { color: colors.error, fontSize: 14, fontWeight: '800' },
+  completedRow: { flexDirection: 'row', alignItems: 'center', gap: 7, marginTop: 13, paddingVertical: 7 },
+  completedText: { color: colors.success, fontSize: 13, fontWeight: '700' },
+  emptyCard: { backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.line, borderRadius: radius.lg, padding: 24, alignItems: 'center' },
+  emptyIcon: { width: 56, height: 56, borderRadius: 18, backgroundColor: colors.primarySoft, alignItems: 'center', justifyContent: 'center', marginBottom: 10 },
+  emptyTitle: { color: colors.ink, fontSize: 16, fontWeight: '800', textAlign: 'center' },
+  emptyHint: { color: colors.inkMuted, fontSize: 12, marginTop: 6, textAlign: 'center' },
 });

@@ -16,7 +16,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { apiRequest } from '../../src/api';
 import { PrimaryButton, StatusBadge } from '../../src/components/Ui';
 import { useApp } from '../../src/context/AppContext';
-import { formatINR, formatOrderStatus } from '../../src/i18n';
+import { formatINR, formatOrderStatus, t } from '../../src/i18n';
 import { colors, radius } from '../../src/theme';
 
 const STEPS = ['SUBMITTED', 'ACCEPTED', 'PREPARING', 'READY_FOR_PICKUP', 'PICKED_UP', 'DELIVERED'];
@@ -53,12 +53,12 @@ export default function OrderDetailScreen() {
 
   const handleCancel = () => {
     Alert.alert(
-      'Cancel this order?',
-      'If prepaid, any eligible refund will be initiated immediately to your original payment source.',
+      t(locale, 'cancelOrderConfirmTitle'),
+      t(locale, 'cancelOrderConfirmBody'),
       [
-        { text: 'Keep order', style: 'cancel' },
+        { text: t(locale, 'keepOrder'), style: 'cancel' },
         {
-          text: 'Cancel order',
+          text: t(locale, 'cancelOrder'),
           style: 'destructive',
           onPress: async () => {
             try {
@@ -68,7 +68,7 @@ export default function OrderDetailScreen() {
               });
               setOrder(res.order);
             } catch (e: any) {
-              Alert.alert('Cannot cancel', e.message);
+              Alert.alert(t(locale, 'cannotCancel'), e.message);
             }
           },
         },
@@ -83,9 +83,9 @@ export default function OrderDetailScreen() {
         body: { foodRating: rating, deliveryRating: rating, comment: comment.trim() || undefined },
       });
       setReviewSubmitted(true);
-      Alert.alert('Thank you!', 'Your verified order review has been submitted.');
+      Alert.alert(t(locale, 'thankYou'), t(locale, 'reviewSubmittedMsg'));
     } catch (e: any) {
-      Alert.alert('Review error', e.message);
+      Alert.alert(t(locale, 'reviewError'), e.message);
     }
   };
 
@@ -100,7 +100,7 @@ export default function OrderDetailScreen() {
   if (!order) {
     return (
       <SafeAreaView style={[s.safe, { padding: 20 }]}>
-        <Text style={s.title}>Order not found</Text>
+        <Text style={s.title}>{t(locale, 'orderNotFound')}</Text>
       </SafeAreaView>
     );
   }
@@ -115,11 +115,11 @@ export default function OrderDetailScreen() {
           <Ionicons name="arrow-back" size={24} color={colors.ink} />
         </Pressable>
         <View style={{ flex: 1 }}>
-          <Text style={s.title}>Order {order.publicRef}</Text>
+          <Text style={s.title}>{t(locale, 'orderHeading', { ref: order.publicRef })}</Text>
           <Text style={s.sub}>{order.outletName}</Text>
         </View>
         <Pressable onPress={() => router.push('/support')}>
-          <Text style={s.helpLink}>Get help</Text>
+          <Text style={s.helpLink}>{t(locale, 'getHelp')}</Text>
         </Pressable>
       </View>
 
@@ -137,8 +137,11 @@ export default function OrderDetailScreen() {
             />
           </View>
           <Text style={s.sub}>
-            ETA: {order.eta.minMinutes}–{order.eta.maxMinutes} min · Last updated{' '}
-            {new Date(order.updatedAt).toLocaleTimeString()}
+            {t(locale, 'etaUpdated', {
+              min: order.eta.minMinutes,
+              max: order.eta.maxMinutes,
+              time: new Date(order.updatedAt).toLocaleTimeString(),
+            })}
           </Text>
 
           <View style={s.timeline}>
@@ -159,8 +162,8 @@ export default function OrderDetailScreen() {
             <View style={s.riderBox}>
               <Ionicons name="bicycle" size={20} color={colors.primary} />
               <View style={{ flex: 1 }}>
-                <Text style={s.riderName}>Rider: {order.assignedRiderName}</Text>
-                <Text style={s.sub}>Delivery state: {order.deliveryState}</Text>
+                <Text style={s.riderName}>{t(locale, 'riderLabel', { name: order.assignedRiderName })}</Text>
+                <Text style={s.sub}>{t(locale, 'deliveryStateLabel', { state: order.deliveryState })}</Text>
               </View>
             </View>
           )}
@@ -169,15 +172,15 @@ export default function OrderDetailScreen() {
         {/* Delivery OTP & Pickup Code (C35) */}
         {!['DELIVERED', 'CANCELLED', 'REJECTED'].includes(order.orderState) && (
           <View style={s.otpCard}>
-            <Text style={s.otpLabel}>DELIVERY VERIFICATION OTP</Text>
+            <Text style={s.otpLabel}>{t(locale, 'deliveryOtpTitle')}</Text>
             <Text style={s.otpCode}>{order.deliveryOtp}</Text>
-            <Text style={s.sub}>Share this code with your delivery partner only upon handover.</Text>
+            <Text style={s.sub}>{t(locale, 'deliveryOtpLabel')}</Text>
           </View>
         )}
 
         {/* Immutable Receipt Snapshot (C54) */}
         <View style={s.card}>
-          <Text style={s.cardTitle}>Order receipt</Text>
+          <Text style={s.cardTitle}>{t(locale, 'orderReceipt')}</Text>
           {order.lines.map((l: any) => (
             <View key={l.id} style={s.billRow}>
               <Text style={s.billLabel}>
@@ -194,12 +197,12 @@ export default function OrderDetailScreen() {
             </View>
           ))}
           <View style={s.totalRow}>
-            <Text style={s.cardTitle}>Total ({order.paymentMethod})</Text>
+            <Text style={s.cardTitle}>{t(locale, 'totalWithMethod', { method: order.paymentMethod })}</Text>
             <Text style={[s.cardTitle, { color: colors.primary }]}>{formatINR(order.totalMinor)}</Text>
           </View>
           {order.externalOrderId && (
             <Text style={[s.sub, { marginTop: 8 }]}>
-              Kitchen / POS Reference: {order.externalOrderId} ({order.connectorSyncState})
+              {t(locale, 'kitchenPosRef', { ref: order.externalOrderId, state: order.connectorSyncState })}
             </Text>
           )}
         </View>
@@ -207,7 +210,7 @@ export default function OrderDetailScreen() {
         {/* Verified Post-Delivery Review (C44) */}
         {order.orderState === 'DELIVERED' && !reviewSubmitted && (
           <View style={s.card}>
-            <Text style={s.cardTitle}>Rate your meal & delivery</Text>
+            <Text style={s.cardTitle}>{t(locale, 'rateYourMeal')}</Text>
             <View style={{ flexDirection: 'row', gap: 10, marginVertical: 12 }}>
               {[1, 2, 3, 4, 5].map((n) => (
                 <Pressable key={n} onPress={() => setRating(n)}>
@@ -222,18 +225,18 @@ export default function OrderDetailScreen() {
             <TextInput
               value={comment}
               onChangeText={setComment}
-              placeholder="Optional feedback for the restaurant"
+              placeholder={t(locale, 'feedbackPlaceholder')}
               placeholderTextColor={colors.inkMuted}
               style={s.input}
             />
             <View style={{ marginTop: 12 }}>
-              <PrimaryButton label="Submit rating" onPress={handleReview} />
+              <PrimaryButton label={t(locale, 'submitRating')} onPress={handleReview} />
             </View>
           </View>
         )}
 
         {canCancel && (
-          <PrimaryButton label="Cancel order" variant="danger" onPress={handleCancel} />
+          <PrimaryButton label={t(locale, 'cancelOrder')} variant="danger" onPress={handleCancel} />
         )}
       </ScrollView>
     </SafeAreaView>

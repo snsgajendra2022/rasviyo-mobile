@@ -14,14 +14,16 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { apiRequest } from '../src/api';
 import { PrimaryButton, StatusBadge } from '../src/components/Ui';
-import { formatINR } from '../src/i18n';
+import { useApp } from '../src/context/AppContext';
+import { formatINR, formatOrderStatus, t } from '../src/i18n';
 import { colors, radius } from '../src/theme';
 
 /**
- * D06–D16: Khana Khajana Rider App (Availability, Job Offers, Pickup & Delivery OTP Proof, Earnings)
+ * D06–D16: Rasviyo Rider App (Availability, Job Offers, Pickup & Delivery OTP Proof, Earnings)
  */
 export default function RiderAppScreen() {
   const router = useRouter();
+  const { locale } = useApp();
   const [rider, setRider] = useState<any>(null);
   const [offers, setOffers] = useState<any[]>([]);
   const [activeJob, setActiveJob] = useState<any>(null);
@@ -43,11 +45,11 @@ export default function RiderAppScreen() {
       if (job?.pickupCode && !pickupCode) setPickupCode(job.pickupCode);
       if (job?.deliveryOtp && !deliveryOtp) setDeliveryOtp(job.deliveryOtp);
     } catch (e: any) {
-      Alert.alert('Rider error', e.message);
+      Alert.alert(t(locale, 'riderError'), e.message);
     } finally {
       setLoading(false);
     }
-  }, [pickupCode, deliveryOtp]);
+  }, [pickupCode, deliveryOtp, locale]);
 
   useEffect(() => {
     load();
@@ -63,7 +65,7 @@ export default function RiderAppScreen() {
       });
       load();
     } catch (e: any) {
-      Alert.alert('Cannot change status', e.message);
+      Alert.alert(t(locale, 'cannotChangeStatus'), e.message);
     }
   };
 
@@ -72,7 +74,7 @@ export default function RiderAppScreen() {
       await apiRequest(`/rider/offers/${offerId}/accept`, { method: 'POST', asDemoUser: 'u_rider_1' });
       load();
     } catch (e: any) {
-      Alert.alert('Offer error', e.message);
+      Alert.alert(t(locale, 'offerError'), e.message);
     }
   };
 
@@ -86,7 +88,7 @@ export default function RiderAppScreen() {
       });
       load();
     } catch (e: any) {
-      Alert.alert('Pickup verification failed', e.message);
+      Alert.alert(t(locale, 'pickupVerificationFailed'), e.message);
     }
   };
 
@@ -103,10 +105,10 @@ export default function RiderAppScreen() {
       });
       setPickupCode('');
       setDeliveryOtp('');
-      Alert.alert('Delivery completed!', 'Earnings & ledger updated.');
+      Alert.alert(t(locale, 'deliveryCompletedTitle'), t(locale, 'deliveryCompletedBody'));
       load();
     } catch (e: any) {
-      Alert.alert('Completion failed', e.message);
+      Alert.alert(t(locale, 'completionFailed'), e.message);
     }
   };
 
@@ -117,13 +119,15 @@ export default function RiderAppScreen() {
           <Ionicons name="arrow-back" size={24} color={colors.ink} />
         </Pressable>
         <View style={{ flex: 1 }}>
-          <Text style={s.title}>Rider App</Text>
-          <Text style={s.sub}>{rider?.name ?? 'Delivery Partner'} · {rider?.vehicle}</Text>
+          <Text style={s.title}>{t(locale, 'riderTitle')}</Text>
+          <Text style={s.sub}>
+            {rider?.name ?? t(locale, 'deliveryPartnerDefault')} · {rider?.vehicle}
+          </Text>
         </View>
         {rider && (
           <Pressable onPress={toggleOnline}>
             <StatusBadge
-              label={rider.online ? 'ONLINE' : 'OFFLINE'}
+              label={rider.online ? t(locale, 'statusOnline') : t(locale, 'statusOffline')}
               tone={rider.online ? 'success' : 'neutral'}
             />
           </Pressable>
@@ -138,15 +142,15 @@ export default function RiderAppScreen() {
         {rider && (
           <View style={s.kpiRow}>
             <View style={s.kpiCard}>
-              <Text style={s.kpiLabel}>Earnings</Text>
+              <Text style={s.kpiLabel}>{t(locale, 'earnings')}</Text>
               <Text style={s.kpiVal}>{formatINR(rider.earningsMinor)}</Text>
             </View>
             <View style={s.kpiCard}>
-              <Text style={s.kpiLabel}>COD Cash Due</Text>
+              <Text style={s.kpiLabel}>{t(locale, 'codCashDue')}</Text>
               <Text style={s.kpiVal}>{formatINR(rider.cashCollectedMinor)}</Text>
             </View>
             <View style={s.kpiCard}>
-              <Text style={s.kpiLabel}>Trips</Text>
+              <Text style={s.kpiLabel}>{t(locale, 'trips')}</Text>
               <Text style={s.kpiVal}>{rider.completedDeliveries}</Text>
             </View>
           </View>
@@ -156,30 +160,39 @@ export default function RiderAppScreen() {
         {activeJob && (
           <View style={s.card}>
             <View style={s.row}>
-              <Text style={s.cardTitle}>Active Job · {activeJob.publicRef}</Text>
+              <Text style={s.cardTitle}>{t(locale, 'activeJobHeading', { ref: activeJob.publicRef })}</Text>
               <StatusBadge label={activeJob.deliveryState} tone="primary" />
             </View>
-            <Text style={s.sub}>Pickup: {activeJob.outletName}</Text>
-            <Text style={s.sub}>Drop: {activeJob.addressSnapshot?.line1 ?? 'Customer address'}</Text>
+            <Text style={s.sub}>{t(locale, 'pickupLabel', { name: activeJob.outletName })}</Text>
             <Text style={s.sub}>
-              Order state: {activeJob.orderState} · Payment: {activeJob.paymentMethod}
-              {activeJob.paymentMethod === 'COD' ? ` (Collect ${formatINR(activeJob.totalMinor)})` : ' (Prepaid)'}
+              {t(locale, 'dropLabel', {
+                address: activeJob.addressSnapshot?.line1 ?? t(locale, 'customerAddressFallback'),
+              })}
+            </Text>
+            <Text style={s.sub}>
+              {t(locale, 'orderPaymentLine', {
+                state: formatOrderStatus(activeJob.orderState, locale),
+                method: activeJob.paymentMethod,
+              })}
+              {activeJob.paymentMethod === 'COD'
+                ? t(locale, 'collectCash', { amount: formatINR(activeJob.totalMinor) })
+                : t(locale, 'prepaidTag')}
             </Text>
 
             {activeJob.deliveryState !== 'PICKED_UP' && activeJob.deliveryState !== 'AT_DROPOFF' ? (
               <View style={{ marginTop: 14 }}>
-                <Text style={s.label}>Restaurant Pickup Code</Text>
+                <Text style={s.label}>{t(locale, 'restaurantPickupCode')}</Text>
                 <TextInput value={pickupCode} onChangeText={setPickupCode} style={s.input} />
                 <View style={{ marginTop: 10 }}>
-                  <PrimaryButton label="Verify Pickup & Start Transit" onPress={verifyPickup} />
+                  <PrimaryButton label={t(locale, 'verifyPickupStartTransit')} onPress={verifyPickup} />
                 </View>
               </View>
             ) : (
               <View style={{ marginTop: 14 }}>
-                <Text style={s.label}>Customer 6-digit Delivery OTP</Text>
+                <Text style={s.label}>{t(locale, 'customerDeliveryOtp')}</Text>
                 <TextInput value={deliveryOtp} onChangeText={setDeliveryOtp} style={s.input} maxLength={6} />
                 <View style={{ marginTop: 10 }}>
-                  <PrimaryButton label="Verify OTP & Complete Delivery" onPress={completeDrop} />
+                  <PrimaryButton label={t(locale, 'verifyOtpCompleteDelivery')} onPress={completeDrop} />
                 </View>
               </View>
             )}
@@ -187,23 +200,21 @@ export default function RiderAppScreen() {
         )}
 
         {/* Available Offers */}
-        <Text style={s.section}>Available delivery offers ({offers.length})</Text>
+        <Text style={s.section}>{t(locale, 'availableDeliveryOffers', { count: offers.length })}</Text>
         {offers.length === 0 ? (
-          <Text style={s.empty}>
-            No open delivery offers. Accept an order in Partner Portal to dispatch an offer here.
-          </Text>
+          <Text style={s.empty}>{t(locale, 'noDeliveryOffers')}</Text>
         ) : (
           offers.map((off) => (
             <View key={off.id} style={s.card}>
               <View style={s.row}>
                 <Text style={s.cardTitle}>{off.outletName}</Text>
-                <StatusBadge label={`Est. ${formatINR(off.payoutMinor)}`} tone="success" />
+                <StatusBadge label={t(locale, 'estPayout', { amount: formatINR(off.payoutMinor) })} tone="success" />
               </View>
               <Text style={s.sub}>
-                Order {off.publicRef} · {off.distanceKm} km · Drop zone: {off.dropArea}
+                {t(locale, 'offerMetaLine', { ref: off.publicRef, km: off.distanceKm, area: off.dropArea })}
               </Text>
               <View style={{ marginTop: 12 }}>
-                <PrimaryButton label="Accept delivery offer" onPress={() => acceptOffer(off.id)} />
+                <PrimaryButton label={t(locale, 'acceptDeliveryOffer')} onPress={() => acceptOffer(off.id)} />
               </View>
             </View>
           ))

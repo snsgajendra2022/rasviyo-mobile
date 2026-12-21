@@ -55,12 +55,12 @@ export default function Explore() {
         <View style={s.tabsRow}>
           <Pressable style={[s.tab, tab === 'dishes' && s.tabActive]} onPress={() => setTab('dishes')}>
             <Text style={[s.tabText, tab === 'dishes' && s.tabTextActive]}>
-              Dishes ({results.dishes.length})
+              {t(locale, 'dishesTab', { count: results.dishes.length })}
             </Text>
           </Pressable>
           <Pressable style={[s.tab, tab === 'outlets' && s.tabActive]} onPress={() => setTab('outlets')}>
             <Text style={[s.tabText, tab === 'outlets' && s.tabTextActive]}>
-              Restaurants ({results.outlets.length})
+              {t(locale, 'restaurantsTab', { count: results.outlets.length })}
             </Text>
           </Pressable>
           <Pressable style={[s.vegBtn, vegOnly && s.vegActive]} onPress={() => setVegOnly((v) => !v)}>
@@ -93,10 +93,10 @@ export default function Explore() {
                 onPress={() => router.push(`/restaurant/${o.id}`)}
               >
                 <View style={{ flex: 1 }}>
-                  <Text style={s.name}>{o.name}</Text>
+                  <Text style={s.name}>{locale === 'hi' && o.nameHi ? o.nameHi : o.name}</Text>
                   <Text style={s.sub}>{o.cuisines.join(' · ')}</Text>
                   <Text style={s.meta}>
-                    ★ {o.rating} · {o.eta.minMinutes}–{o.eta.maxMinutes} min
+                    ★ {o.rating} · {o.eta.minMinutes}–{o.eta.maxMinutes} {t(locale, 'minUnit')}
                   </Text>
                 </View>
                 <Image source={{ uri: o.image }} style={s.thumb} />
@@ -106,7 +106,7 @@ export default function Explore() {
         {((tab === 'dishes' && results.dishes.length === 0) ||
           (tab === 'outlets' && results.outlets.length === 0)) && (
           <View style={s.empty}>
-            <Text style={s.sub}>No matches found. Try searching "Paneer", "Dosa", or "Biryani".</Text>
+            <Text style={s.sub}>{t(locale, 'noSearchMatches')}</Text>
           </View>
         )}
       </ScrollView>

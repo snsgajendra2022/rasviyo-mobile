@@ -36,22 +36,22 @@ export default function Welcome() {
           <View style={s.logoMark}>
             <Ionicons name="restaurant" size={40} color={colors.accent} />
           </View>
-          <Text style={s.brand}>{brand.name}</Text>
-          <Text style={s.tagline}>{brand.tagline}</Text>
-          <Text style={s.welcomeTitle}>{brand.welcomeTitle}</Text>
-          <Text style={s.welcomeBody}>{brand.welcomeBody}</Text>
+          <Text style={s.brand}>{t(locale, 'brandName')}</Text>
+          <Text style={s.tagline}>{t(locale, 'tagline')}</Text>
+          <Text style={s.welcomeTitle}>{t(locale, 'welcomeTitle')}</Text>
+          <Text style={s.welcomeBody}>{t(locale, 'welcomeBody')}</Text>
 
           <View style={s.bullets}>
-            <Feature icon="shield-checkmark-outline" text="Transparent pricing — every fee & tax shown before payment" />
-            <Feature icon="fast-food-outline" text="Verified local kitchens with FSSAI details & real menus" />
-            <Feature icon="calendar-outline" text="Order food or reserve a dining table in one app" />
+            <Feature icon="shield-checkmark-outline" text={t(locale, 'bulletPricing')} />
+            <Feature icon="fast-food-outline" text={t(locale, 'bulletKitchens')} />
+            <Feature icon="calendar-outline" text={t(locale, 'bulletOneApp')} />
           </View>
         </View>
 
         <View style={s.actions}>
-          <PrimaryButton label="Get started" onPress={() => router.push('/login')} />
+          <PrimaryButton label={t(locale, 'getStarted')} onPress={() => router.push('/login')} />
           <Pressable style={s.secondaryLink} onPress={() => router.replace('/home')}>
-            <Text style={s.secondaryText}>Continue as guest</Text>
+            <Text style={s.secondaryText}>{t(locale, 'continueAsGuest')}</Text>
           </Pressable>
         </View>
       </View>

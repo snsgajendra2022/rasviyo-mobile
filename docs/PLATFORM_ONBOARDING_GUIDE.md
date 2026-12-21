@@ -1,4 +1,4 @@
-# Khana Khajana — Platform Onboarding & Authorization Guide
+# Rasviyo — Platform Onboarding & Authorization Guide
 
 ## 1. Commercial & Legal Authorization Rules
 - **No unauthorized scraping or private API bypasses.** Proprietary marketplaces (Swiggy, Zomato, etc.) are listed in **Available Integrations** with status `PENDING_AUTHORIZATION`.

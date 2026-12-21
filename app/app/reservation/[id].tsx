@@ -5,7 +5,8 @@ import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Text, View
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { apiRequest } from '../../src/api';
 import { PrimaryButton, StatusBadge } from '../../src/components/Ui';
-import { formatINR } from '../../src/i18n';
+import { useApp } from '../../src/context/AppContext';
+import { formatINR, formatReservationStatus, t } from '../../src/i18n';
 import { colors, radius } from '../../src/theme';
 
 /**
@@ -14,6 +15,7 @@ import { colors, radius } from '../../src/theme';
 export default function ReservationDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
+  const { locale } = useApp();
   const [resData, setResData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
 
@@ -34,17 +36,17 @@ export default function ReservationDetailScreen() {
   }, [load]);
 
   const handleCancel = () => {
-    Alert.alert('Cancel table reservation?', resData?.cancellationPolicy ?? '', [
-      { text: 'Keep booking', style: 'cancel' },
+    Alert.alert(t(locale, 'cancelReservationTitle'), resData?.cancellationPolicy ?? '', [
+      { text: t(locale, 'keepBooking'), style: 'cancel' },
       {
-        text: 'Cancel booking',
+        text: t(locale, 'cancelBooking'),
         style: 'destructive',
         onPress: async () => {
           try {
             const updated = await apiRequest<any>(`/reservations/${id}/cancel`, { method: 'POST' });
             setResData(updated);
           } catch (e: any) {
-            Alert.alert('Could not cancel', e.message);
+            Alert.alert(t(locale, 'couldNotCancel'), e.message);
           }
         },
       },
@@ -62,7 +64,7 @@ export default function ReservationDetailScreen() {
   if (!resData) {
     return (
       <SafeAreaView style={[s.safe, { padding: 20 }]}>
-        <Text style={s.title}>Reservation not found</Text>
+        <Text style={s.title}>{t(locale, 'reservationNotFound')}</Text>
       </SafeAreaView>
     );
   }
@@ -75,7 +77,7 @@ export default function ReservationDetailScreen() {
         <Pressable onPress={() => router.back()} style={s.back}>
           <Ionicons name="arrow-back" size={24} color={colors.ink} />
         </Pressable>
-        <Text style={s.title}>Booking {resData.publicRef}</Text>
+        <Text style={s.title}>{t(locale, 'bookingHeading', { ref: resData.publicRef })}</Text>
       </View>
 
       <ScrollView contentContainerStyle={s.body}>
@@ -83,42 +85,45 @@ export default function ReservationDetailScreen() {
           <View style={s.row}>
             <Text style={s.venue}>{resData.outletName}</Text>
             <StatusBadge
-              label={resData.status}
+              label={formatReservationStatus(resData.status, locale)}
               tone={resData.status === 'CONFIRMED' ? 'success' : resData.status === 'CANCELLED' ? 'error' : 'warning'}
             />
           </View>
           <Text style={s.meta}>
-            Date: {resData.date} · Time: {resData.slotLabel} ({resData.timezone})
+            {t(locale, 'bookingDateTime', { date: resData.date, slot: resData.slotLabel, tz: resData.timezone })}
           </Text>
-          <Text style={s.meta}>Party size: {resData.partySize} guests</Text>
-          {resData.seatingPreference && <Text style={s.meta}>Seating: {resData.seatingPreference}</Text>}
-          {resData.notes && <Text style={s.meta}>Notes: {resData.notes}</Text>}
+          <Text style={s.meta}>{t(locale, 'partySizeLabel', { count: resData.partySize })}</Text>
+          {resData.seatingPreference && (
+            <Text style={s.meta}>{t(locale, 'seatingLabel', { seating: resData.seatingPreference })}</Text>
+          )}
+          {resData.notes && <Text style={s.meta}>{t(locale, 'notesLabel', { notes: resData.notes })}</Text>}
         </View>
 
         {resData.confirmationCode ? (
           <View style={s.codeBox}>
-            <Text style={s.codeLabel}>VENUE CHECK-IN CODE</Text>
+            <Text style={s.codeLabel}>{t(locale, 'venueCheckinCode')}</Text>
             <Text style={s.codeVal}>{resData.confirmationCode}</Text>
-            <Text style={s.meta}>Show this code to the host desk upon arrival.</Text>
+            <Text style={s.meta}>{t(locale, 'showHostDesk')}</Text>
           </View>
         ) : (
           <View style={s.codeBox}>
-            <Text style={s.codeLabel}>AWAITING RESTAURANT CONFIRMATION</Text>
-            <Text style={s.meta}>
-              This booking was sent to the restaurant portal and will update once confirmed.
-            </Text>
+            <Text style={s.codeLabel}>{t(locale, 'awaitingRestaurantConfirm')}</Text>
+            <Text style={s.meta}>{t(locale, 'awaitingRestaurantConfirmSub')}</Text>
           </View>
         )}
 
         <View style={s.card}>
-          <Text style={s.cardTitle}>Terms & deposit</Text>
+          <Text style={s.cardTitle}>{t(locale, 'termsAndDeposit')}</Text>
           <Text style={s.meta}>
-            Deposit: {resData.depositMinor > 0 ? formatINR(resData.depositMinor) : 'None'} ({resData.depositStatus})
+            {t(locale, 'depositLabel', {
+              amount: resData.depositMinor > 0 ? formatINR(resData.depositMinor) : t(locale, 'none'),
+              status: resData.depositStatus,
+            })}
           </Text>
           <Text style={s.meta}>{resData.cancellationPolicy}</Text>
         </View>
 
-        {canCancel && <PrimaryButton label="Cancel reservation" variant="danger" onPress={handleCancel} />}
+        {canCancel && <PrimaryButton label={t(locale, 'cancelReservation')} variant="danger" onPress={handleCancel} />}
       </ScrollView>
     </SafeAreaView>
   );

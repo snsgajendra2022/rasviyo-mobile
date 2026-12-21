@@ -42,7 +42,7 @@ export async function initMysqlAndHydrate(): Promise<boolean> {
   const port = Number(process.env.MYSQL_PORT ?? 3306);
   const user = process.env.MYSQL_USER ?? 'root';
   const password = process.env.MYSQL_PASSWORD ?? '';
-  const database = process.env.MYSQL_DATABASE ?? 'khana_khajana';
+  const database = process.env.MYSQL_DATABASE ?? 'rasviyo';
 
   try {
     // Ensure database exists
@@ -80,7 +80,7 @@ export async function initMysqlAndHydrate(): Promise<boolean> {
 
     if (existingCount === 0) {
       await persistAllToMysql();
-      console.log(`MySQL (${database}) initialized and seeded with Khana Khajana data.`);
+      console.log(`MySQL (${database}) initialized and seeded with Rasviyo data.`);
     } else {
       await hydrateAllFromMysql();
       console.log(`MySQL (${database}) connected and hydrated (${existingCount} users).`);

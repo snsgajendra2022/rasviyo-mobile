@@ -34,7 +34,7 @@ export function createApp() {
   app.get('/health', (req, res) =>
     ok(req, res, {
       ok: true,
-      service: 'khana-khajana-api',
+      service: 'rasviyo-api',
       version: '1.1.0',
       database: isMysqlEnabled() ? 'mysql' : 'memory',
       timestamp: new Date().toISOString(),

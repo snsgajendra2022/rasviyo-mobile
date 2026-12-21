@@ -283,7 +283,7 @@ export async function routeUniversalOrder(params: {
     fulfillmentMode: params.fulfillmentMode,
     paymentModel:
       offer.orderingModel === 'DIRECT'
-        ? 'KHANA_KHAJANA'
+        ? 'RASVIYO'
         : offer.orderingModel === 'RESTAURANT_WEBSITE'
         ? 'DIRECT_RESTAURANT'
         : 'EXTERNAL_PLATFORM',

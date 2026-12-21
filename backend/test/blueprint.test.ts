@@ -44,7 +44,7 @@ beforeEach(() => {
   db.reset();
 });
 
-describe('Khana Khajana Blueprint v1.1 API Verification', () => {
+describe('Rasviyo Blueprint v1.1 API Verification', () => {
   it('T03/T06/T07: enforces serviceability, modifier min/max rules, and single-outlet cart conflict', async () => {
     // Out-of-zone address check
     const svc = await req('POST', '/api/v1/serviceability/check', { body: { addressId: 'addr_out' } });

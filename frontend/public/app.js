@@ -61,7 +61,14 @@ async function api(path, opts = {}) {
     body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
   });
   const json = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(json?.error?.message || `HTTP ${res.status}`);
+  if (!res.ok) {
+    const error = new Error(json?.error?.message || `HTTP ${res.status}`);
+    error.code = json?.error?.code;
+    error.details = json?.error?.details;
+    error.requestId = json?.error?.requestId;
+    error.retryable = json?.error?.retryable;
+    throw error;
+  }
   return json.data;
 }
 
@@ -462,7 +469,7 @@ function openAddPlatformModal(outlets) {
       <button class="btn secondary sm" id="closeM">Close</button>
     </div>
     <p class="muted" style="margin-bottom:16px">
-      Link a Khana Khajana POS, an independent restaurant website (e.g. WooCommerce / merchant API), or an authorized external food network (e.g. ONDC). Internal/private hosts are blocked for SSRF safety.
+      Link a Rasviyo POS, an independent restaurant website (e.g. WooCommerce / merchant API), or an authorized external food network (e.g. ONDC). Internal/private hosts are blocked for SSRF safety.
     </p>
     <div class="field">
       <label>Target Outlet</label>
@@ -473,7 +480,7 @@ function openAddPlatformModal(outlets) {
     <div class="field">
       <label>Platform / Connector Class</label>
       <select id="connClass">
-        <option value="FIRST_PARTY_POS">First-Party Khana Khajana POS / KOT</option>
+        <option value="FIRST_PARTY_POS">First-Party Rasviyo POS / KOT</option>
         <option value="INDEPENDENT_WEBSITE">Independent Restaurant Website (Official API / Plugin)</option>
         <option value="THIRD_PARTY_PLATFORM">Authorized Third-Party Platform / Network (e.g. ONDC)</option>
       </select>
@@ -1153,6 +1160,7 @@ window.kkDownloadCsv = async (path, filename) => {
 async function render() {
   const root = document.getElementById('app');
   root.innerHTML = '<div class="loading">Loading...</div>';
+  document.body.classList.toggle('super-admin-full', state.view === 'integrations');
   try {
     if (state.view === 'discover') await renderDiscover(root);
     else if (state.view === 'dining') await renderDining(root);

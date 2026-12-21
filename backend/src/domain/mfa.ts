@@ -81,7 +81,7 @@ export function verifyTotp(secretBase32: string, code: string, window = 1, nowMs
   return null;
 }
 
-export function otpAuthUri(secretBase32: string, accountEmail: string, issuer = 'Khana Khajana'): string {
+export function otpAuthUri(secretBase32: string, accountEmail: string, issuer = 'Rasviyo'): string {
   const label = encodeURIComponent(`${issuer}:${accountEmail}`);
   return `otpauth://totp/${label}?secret=${secretBase32}&issuer=${encodeURIComponent(issuer)}&algorithm=SHA1&digits=6&period=30`;
 }

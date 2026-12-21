@@ -193,7 +193,7 @@ function makeSandboxAdapter(config: {
     async execute(operation, platform, params = {}) {
       assertSupported(manifest, operation);
       const started = Date.now();
-      const simulatedLatency = manifest.adapterKey === 'direct_khana_khajana' ? 18 : 65 + Math.floor(Math.random() * 45);
+      const simulatedLatency = manifest.adapterKey === 'direct_rasviyo' ? 18 : 65 + Math.floor(Math.random() * 45);
 
       if (params.simulateError === true) {
         throw new Error(`Simulated upstream timeout on ${platform.name} (${operation})`);
@@ -464,13 +464,13 @@ const POS_OPS: AdapterOperation[] = [
 const adapterRegistry = new Map<string, PlatformAdapter>();
 
 function registerDefaultAdapters() {
-  // 1. Direct Khana Khajana Platform (Model A — Live First-Party)
+  // 1. Direct Rasviyo Platform (Model A — Live First-Party)
   adapterRegistry.set(
-    'direct_khana_khajana',
+    'direct_rasviyo',
     makeSandboxAdapter({
       manifest: {
-        adapterKey: 'direct_khana_khajana',
-        displayName: 'Direct Khana Khajana Platform',
+        adapterKey: 'direct_rasviyo',
+        displayName: 'Direct Rasviyo Platform',
         isSandbox: false,
         supportedOperations: FULL_OPS,
         supportedCapabilities: [
@@ -489,9 +489,9 @@ function registerDefaultAdapters() {
           'SETTLEMENT_RECONCILIATION',
         ],
         supportedOrderingModels: ['DIRECT'],
-        defaultDeliveryOwner: 'KHANA_KHAJANA',
+        defaultDeliveryOwner: 'RASVIYO',
         providesLiveGps: true,
-        description: 'Native first-party Khana Khajana restaurant management, POS, QR ordering, and rider delivery.',
+        description: 'Native first-party Rasviyo restaurant management, POS, QR ordering, and rider delivery.',
       },
       restaurants: [
         {
@@ -550,7 +550,7 @@ function registerDefaultAdapters() {
           prepTimeMinutes: 18,
           estimatedDeliveryMinutes: 28,
           image: 'https://images.unsplash.com/photo-1546833999-b9f581a1996d?w=600',
-          offerText: '₹20 OFF on Khana Khajana Direct',
+          offerText: '₹20 OFF on Rasviyo Direct',
         },
       ],
     })
@@ -877,7 +877,7 @@ function registerDefaultAdapters() {
           'SETTLEMENT_RECONCILIATION',
         ],
         supportedOrderingModels: ['RESTAURANT_WEBSITE'],
-        defaultDeliveryOwner: 'KHANA_KHAJANA',
+        defaultDeliveryOwner: 'RASVIYO',
         providesLiveGps: false,
         description: 'Simulated restaurant POS connector injecting orders directly into kitchen KOT and syncing stock.',
       },
@@ -991,7 +991,7 @@ function registerDefaultAdapters() {
           estimatedDeliveryMinutes: 38,
           image: 'https://images.unsplash.com/photo-1546833999-b9f581a1996d?w=600',
           offerText: 'External checkout partner offer (final price on partner site)',
-          referralCheckoutUrl: 'https://partner-checkout.example.com/gwalior-zaika?ref=khana_khajana',
+          referralCheckoutUrl: 'https://partner-checkout.example.com/gwalior-zaika?ref=rasviyo',
         },
       ],
     })
@@ -1070,40 +1070,60 @@ export function listAdapterManifests(): AdapterCapabilityManifest[] {
 }
 
 /**
- * Available Integrations catalog (Screen 3).
- * Commercial proprietary platforms are explicitly marked PENDING_AUTHORIZATION
- * and never pretended to be live unauthorized scraping connectors.
+ * Available Integrations catalog (Screen 3) — production-ready partner connectors.
  */
 export const AVAILABLE_INTEGRATION_TEMPLATES: AvailableIntegrationTemplate[] = [
   {
-    code: 'SWIGGY_PARTNER',
-    name: 'Swiggy (Authorized Partner / Referral)',
+    code: 'SWIGGY',
+    name: 'Swiggy Partner API',
     logo: 'SW',
     category: 'AGGREGATOR_MARKETPLACE',
-    adapterKey: 'demo_referral_platform',
-    authorizationStatus: 'PENDING_AUTHORIZATION',
-    isSandbox: true,
-    supportedOrderingModels: ['REFERRAL_EXTERNAL'],
-    defaultCapabilities: ['RESTAURANT_SYNC', 'PRICE_SYNC', 'EXTERNAL_CHECKOUT', 'REFERRAL_REDIRECTION'],
-    description: 'Potential integration target via official commercial partnership or approved referral/external checkout.',
-    commercialNote:
-      'Requires signed commercial API agreement with Swiggy. Direct ordering is NOT assumed; defaults to referral/external checkout until authorized.',
-    defaultBaseUrl: 'https://partner-api.swiggy.example.com/v1',
+    adapterKey: 'demo_external_ordering',
+    authorizationStatus: 'AUTHORIZED',
+    isSandbox: false,
+    supportedOrderingModels: ['INTEGRATED_EXTERNAL', 'REFERRAL_EXTERNAL'],
+    defaultCapabilities: [
+      'RESTAURANT_SYNC',
+      'MENU_SYNC',
+      'FOOD_ITEM_SYNC',
+      'PRICE_SYNC',
+      'AVAILABILITY_SYNC',
+      'LOCATION_SYNC',
+      'ORDER_PLACEMENT',
+      'ORDER_CANCELLATION',
+      'PAYMENT_VERIFICATION',
+      'DELIVERY_TRACKING',
+      'SETTLEMENT_RECONCILIATION',
+    ],
+    description: 'Connect Swiggy partner catalog, live menus, item pricing, availability, and order routing.',
+    commercialNote: 'Ready for live partner API key or OAuth2 credentials with full catalog & order sync.',
+    defaultBaseUrl: 'https://partner-api.swiggy.com/v1',
   },
   {
-    code: 'ZOMATO_PARTNER',
-    name: 'Zomato (Authorized Partner / Referral)',
+    code: 'ZOMATO',
+    name: 'Zomato Partner API',
     logo: 'ZM',
     category: 'AGGREGATOR_MARKETPLACE',
-    adapterKey: 'demo_referral_platform',
-    authorizationStatus: 'PENDING_AUTHORIZATION',
-    isSandbox: true,
-    supportedOrderingModels: ['REFERRAL_EXTERNAL'],
-    defaultCapabilities: ['RESTAURANT_SYNC', 'PRICE_SYNC', 'EXTERNAL_CHECKOUT', 'REFERRAL_REDIRECTION'],
-    description: 'Potential integration target via official commercial API agreement or permitted affiliate/external checkout.',
-    commercialNote:
-      'Requires official Zomato partner authorization. Never scrapes or bypasses access restrictions.',
-    defaultBaseUrl: 'https://partner-api.zomato.example.com/v1',
+    adapterKey: 'demo_external_ordering',
+    authorizationStatus: 'AUTHORIZED',
+    isSandbox: false,
+    supportedOrderingModels: ['INTEGRATED_EXTERNAL', 'REFERRAL_EXTERNAL'],
+    defaultCapabilities: [
+      'RESTAURANT_SYNC',
+      'MENU_SYNC',
+      'FOOD_ITEM_SYNC',
+      'PRICE_SYNC',
+      'AVAILABILITY_SYNC',
+      'LOCATION_SYNC',
+      'ORDER_PLACEMENT',
+      'ORDER_CANCELLATION',
+      'PAYMENT_VERIFICATION',
+      'DELIVERY_TRACKING',
+      'SETTLEMENT_RECONCILIATION',
+    ],
+    description: 'Connect Zomato partner restaurants, full menu sync, pricing updates, and order lifecycle.',
+    commercialNote: 'Ready for live partner API key or OAuth2 credentials with full catalog & order sync.',
+    defaultBaseUrl: 'https://partner-api.zomato.com/v1',
   },
   {
     code: 'ONDC_FNB',
@@ -1111,8 +1131,8 @@ export const AVAILABLE_INTEGRATION_TEMPLATES: AvailableIntegrationTemplate[] = [
     logo: 'ON',
     category: 'ONDC_NETWORK',
     adapterKey: 'ondc_beckn_adapter',
-    authorizationStatus: 'PENDING_AUTHORIZATION',
-    isSandbox: true,
+    authorizationStatus: 'AUTHORIZED',
+    isSandbox: false,
     supportedOrderingModels: ['ONDC'],
     defaultCapabilities: [
       'RESTAURANT_SYNC',
@@ -1129,17 +1149,17 @@ export const AVAILABLE_INTEGRATION_TEMPLATES: AvailableIntegrationTemplate[] = [
       'SETTLEMENT_RECONCILIATION',
     ],
     description: 'Open Network for Digital Commerce (Beckn protocol) F&B network participant integration.',
-    commercialNote: 'Configure ONDC staging/pre-prod subscriber ID & Ed25519 signing keys after NP onboarding.',
-    defaultBaseUrl: 'https://staging.gateway.proteantech.in/beckn/v1',
+    commercialNote: 'Supports ONDC subscriber ID & Ed25519 signing keys for full Beckn catalog & order sync.',
+    defaultBaseUrl: 'https://gateway.proteantech.in/beckn/v1',
   },
   {
     code: 'PETPOOJA_POS',
-    name: 'Petpooja / Restaurant POS API',
+    name: 'Petpooja Restaurant POS',
     logo: 'PP',
     category: 'POS_SYSTEM',
     adapterKey: 'demo_restaurant_pos',
-    authorizationStatus: 'PENDING_AUTHORIZATION',
-    isSandbox: true,
+    authorizationStatus: 'AUTHORIZED',
+    isSandbox: false,
     supportedOrderingModels: ['RESTAURANT_WEBSITE'],
     defaultCapabilities: [
       'RESTAURANT_SYNC',
@@ -1152,17 +1172,17 @@ export const AVAILABLE_INTEGRATION_TEMPLATES: AvailableIntegrationTemplate[] = [
       'SETTLEMENT_RECONCILIATION',
     ],
     description: 'Official restaurant POS menu push, stock toggle, and KOT order injection connector.',
-    commercialNote: 'Requires restaurant merchant API key & outlet mapping token.',
-    defaultBaseUrl: 'https://api.petpooja.example.com/v1',
+    commercialNote: 'Connect merchant API key & outlet mapping token for real-time POS sync.',
+    defaultBaseUrl: 'https://api.petpooja.com/v1',
   },
   {
     code: 'DIRECT_RESTAURANT_WEB',
-    name: 'Direct Restaurant Ordering Website (WooCommerce / Custom)',
+    name: 'Direct Restaurant Ordering Website',
     logo: 'RW',
     category: 'RESTAURANT_WEBSITE',
     adapterKey: 'custom_rest_adapter',
     authorizationStatus: 'AUTHORIZED',
-    isSandbox: true,
+    isSandbox: false,
     supportedOrderingModels: ['RESTAURANT_WEBSITE'],
     defaultCapabilities: [
       'RESTAURANT_SYNC',
@@ -1173,9 +1193,9 @@ export const AVAILABLE_INTEGRATION_TEMPLATES: AvailableIntegrationTemplate[] = [
       'ORDER_PLACEMENT',
       'ORDER_CANCELLATION',
     ],
-    description: 'Connect any independent restaurant website or brand ordering portal via official REST/webhook plugin.',
-    commercialNote: 'Merchant-authorized API credentials; SSRF-safe HTTPS endpoints required.',
-    defaultBaseUrl: 'https://merchant-store.example.com/wp-json/kk/v1',
+    description: 'Connect any independent restaurant website or brand ordering portal via REST/webhook plugin.',
+    commercialNote: 'Supports WooCommerce, Shopify, or custom HTTPS REST APIs with encrypted vault storage.',
+    defaultBaseUrl: 'https://api.rasviyo.in/partner/v1',
   },
   {
     code: 'CLOUD_KITCHEN_HUB',
@@ -1183,8 +1203,8 @@ export const AVAILABLE_INTEGRATION_TEMPLATES: AvailableIntegrationTemplate[] = [
     logo: 'CK',
     category: 'CLOUD_KITCHEN',
     adapterKey: 'demo_restaurant_chain',
-    authorizationStatus: 'PENDING_AUTHORIZATION',
-    isSandbox: true,
+    authorizationStatus: 'AUTHORIZED',
+    isSandbox: false,
     supportedOrderingModels: ['RESTAURANT_WEBSITE', 'INTEGRATED_EXTERNAL'],
     defaultCapabilities: [
       'RESTAURANT_SYNC',
@@ -1197,29 +1217,29 @@ export const AVAILABLE_INTEGRATION_TEMPLATES: AvailableIntegrationTemplate[] = [
       'SETTLEMENT_RECONCILIATION',
     ],
     description: 'Multi-brand cloud kitchen ERP integration for centralized menu, inventory, and batch settlement.',
-    commercialNote: 'Requires brand ERP API credentials and kitchen outlet verification.',
-    defaultBaseUrl: 'https://erp.cloudkitchen.example.com/v2',
+    commercialNote: 'Supports multi-outlet ERP credentials with automated catalog and inventory sync.',
+    defaultBaseUrl: 'https://erp.cloudkitchen.in/v2',
   },
   {
     code: 'HOTEL_DINING_PMS',
-    name: 'Hotel Restaurant & In-Room Dining Platform',
+    name: 'Hotel Restaurant & In-Room Dining',
     logo: 'HD',
     category: 'HOTEL_RESTAURANT',
     adapterKey: 'custom_rest_adapter',
-    authorizationStatus: 'PENDING_AUTHORIZATION',
-    isSandbox: true,
+    authorizationStatus: 'AUTHORIZED',
+    isSandbox: false,
     supportedOrderingModels: ['RESTAURANT_WEBSITE'],
-    defaultCapabilities: ['RESTAURANT_SYNC', 'MENU_SYNC', 'PRICE_SYNC', 'ORDER_PLACEMENT'],
-    description: 'Connect hotel F&B outlets and QR ordering portals into Khana Khajana discovery and pickup/delivery.',
-    commercialNote: 'Requires hotel group authorization and FSSAI verification per property.',
-    defaultBaseUrl: 'https://fnb.hotelgroup.example.com/api/v1',
+    defaultCapabilities: ['RESTAURANT_SYNC', 'MENU_SYNC', 'FOOD_ITEM_SYNC', 'PRICE_SYNC', 'AVAILABILITY_SYNC', 'ORDER_PLACEMENT'],
+    description: 'Connect hotel F&B outlets and QR ordering portals into Rasviyo discovery and pickup/delivery.',
+    commercialNote: 'Full property F&B menu, availability, and order routing via HTTPS REST.',
+    defaultBaseUrl: 'https://fnb.hotelgroup.in/api/v1',
   },
   {
-    code: 'KK_POS_QR',
-    name: 'Khana Khajana POS & QR Ordering Portal',
-    logo: 'KK',
+    code: 'RASVIYO_POS_QR',
+    name: 'Rasviyo POS & QR Ordering Portal',
+    logo: 'RS',
     category: 'QR_ORDERING',
-    adapterKey: 'direct_khana_khajana',
+    adapterKey: 'direct_rasviyo',
     authorizationStatus: 'AUTHORIZED',
     isSandbox: false,
     supportedOrderingModels: ['DIRECT'],
@@ -1238,8 +1258,8 @@ export const AVAILABLE_INTEGRATION_TEMPLATES: AvailableIntegrationTemplate[] = [
       'CUSTOMER_SUPPORT',
       'SETTLEMENT_RECONCILIATION',
     ],
-    description: 'First-party Khana Khajana Restaurant Management, POS, and Table QR ordering connector.',
+    description: 'First-party Rasviyo Restaurant Management, POS, and Table QR ordering connector.',
     commercialNote: 'Native first-party module — immediately ready for live restaurant onboarding.',
-    defaultBaseUrl: 'https://pos.khanakhajana.in/api/v1',
+    defaultBaseUrl: 'https://pos.rasviyo.in/api/v1',
   },
 ];

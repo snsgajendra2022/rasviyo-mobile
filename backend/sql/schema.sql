@@ -1,4 +1,4 @@
--- Khana Khajana Blueprint v1.1 — MySQL 8/9 Production Schema
+-- Rasviyo Blueprint v1.1 — MySQL 8/9 Production Schema
 
 CREATE TABLE IF NOT EXISTS users (
   id VARCHAR(64) PRIMARY KEY,

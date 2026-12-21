@@ -1,6 +1,6 @@
 /* ==================== PLATFORM INTEGRATIONS: SCREENS 21–35 (LOGS, RETRIES, HEALTH, FINANCE, ANALYTICS, SECURITY, TESTING, OVERVIEW) ==================== */
 (function () {
-  const { api, esc, money, statusBadge, toast, registerScreens } = window.KKIntegrations;
+  const { api, esc, money, statusBadge, cleanName, formatModeBadge, toast, registerScreens } = window.KKIntegrations;
 
   const ADAPTER_OPERATIONS = [
     'testConnection',
@@ -360,7 +360,7 @@
                     (p) => `
                   <tr>
                     <td><strong>${esc(p.platformName)}</strong></td>
-                    <td>${p.isSandbox ? '<span class="badge warning">Demo</span>' : '<span class="badge success">Live</span>'}</td>
+                    <td>${formatModeBadge(p.isSandbox)}</td>
                     <td>${p.totalApiRequests}</td>
                     <td>${p.successfulApiRequests}</td>
                     <td>${p.failedApiRequests}</td>
@@ -619,7 +619,7 @@
               <h3 style="margin:0">${esc(p.name)} (${esc(p.code)})</h3>
               <p class="muted" style="margin:4px 0">${esc(p.organization)} · Owner: ${esc(p.ownerName)} · ${esc(p.supportEmail)}</p>
             </div>
-            <div>${statusBadge(p.status)} ${p.isSandbox ? '<span class="badge warning">Demo Sandbox</span>' : '<span class="badge success">Live First-Party</span>'}</div>
+            <div>${statusBadge(p.status)} ${formatModeBadge(p.isSandbox)}</div>
           </div>
           <p style="margin:10px 0">${esc(p.description)}</p>
           <div class="chips">

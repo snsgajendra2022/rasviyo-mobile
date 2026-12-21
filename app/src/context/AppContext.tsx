@@ -105,7 +105,17 @@ interface AppContextValue {
 const AppContext = createContext<AppContextValue | undefined>(undefined);
 
 export function AppProvider({ children }: { children: React.ReactNode }) {
-  const [locale, setLocaleState] = useState<Locale>('en');
+  const [locale, setLocaleState] = useState<Locale>(() => {
+    try {
+      if (typeof globalThis !== 'undefined' && 'localStorage' in globalThis) {
+        const saved = (globalThis as any).localStorage?.getItem('kk_locale');
+        if (saved === 'en' || saved === 'hi') return saved;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return 'en';
+  });
   const [user, setUser] = useState<UserProfile | null>(null);
   const [outlets, setOutlets] = useState<Outlet[]>([]);
   const [addresses, setAddresses] = useState<Address[]>([]);
@@ -117,6 +127,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const setLocale = useCallback((loc: Locale) => {
     setLocaleState(loc);
+    try {
+      if (typeof globalThis !== 'undefined' && 'localStorage' in globalThis) {
+        (globalThis as any).localStorage?.setItem('kk_locale', loc);
+      }
+    } catch {
+      // ignore
+    }
     apiRequest('/me', { method: 'PATCH', body: { locale: loc } }).catch(() => {});
   }, []);
 

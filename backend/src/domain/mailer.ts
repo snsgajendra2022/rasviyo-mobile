@@ -1,7 +1,7 @@
 import nodemailer from 'nodemailer';
 
 /**
- * SMTP Email Mailer for Khana Khajana OTP & transactional notifications.
+ * SMTP Email Mailer for Rasviyo OTP & transactional notifications.
  * Uses SMTP_HOST, SMTP_PORT, SMTP_USERNAME, SMTP_PASSWORD, and APP_EMAIL_SUPPORT from backend/.env.
  */
 

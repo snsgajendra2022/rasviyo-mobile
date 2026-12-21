@@ -6,6 +6,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { apiRequest } from '../src/api';
 import { BottomNav } from '../src/components/Ui';
 import { useApp } from '../src/context/AppContext';
+import { t } from '../src/i18n';
 import { colors, radius } from '../src/theme';
 
 /**
@@ -17,12 +18,12 @@ export default function AccountScreen() {
 
   const requestDeletion = () => {
     Alert.alert(
-      'Request account deletion',
-      'We will verify your request and delete/anonymize personal data subject to lawful financial record retention (India DPDP & store guidelines).',
+      t(locale, 'deleteAccountTitle'),
+      t(locale, 'deleteAccountBody'),
       [
-        { text: 'Cancel', style: 'cancel' },
+        { text: t(locale, 'cancel'), style: 'cancel' },
         {
-          text: 'Submit request',
+          text: t(locale, 'submitRequest'),
           style: 'destructive',
           onPress: async () => {
             try {
@@ -30,9 +31,9 @@ export default function AccountScreen() {
                 method: 'POST',
                 body: { type: 'DELETE' },
               });
-              Alert.alert('Request logged', `Reference: ${res.id}`);
+              Alert.alert(t(locale, 'requestLogged'), t(locale, 'referenceLabel', { id: res.id }));
             } catch (e: any) {
-              Alert.alert('Error', e.message);
+              Alert.alert(t(locale, 'error'), e.message);
             }
           },
         },
@@ -43,59 +44,57 @@ export default function AccountScreen() {
   return (
     <SafeAreaView style={s.safe}>
       <ScrollView contentContainerStyle={s.body}>
-        <Text style={s.title}>Account</Text>
+        <Text style={s.title}>{t(locale, 'accountTitle')}</Text>
 
         <View style={s.profile}>
           <View style={s.avatar}>
             <Text style={s.avatarText}>{(user?.name ?? 'KK').slice(0, 2).toUpperCase()}</Text>
           </View>
           <View style={{ flex: 1 }}>
-            <Text style={s.name}>{user?.name ?? 'Guest User'}</Text>
-            <Text style={s.muted}>{user?.phoneE164 ?? 'Browse freely · OTP sign-in optional'}</Text>
+            <Text style={s.name}>{user?.name ?? t(locale, 'guestUser')}</Text>
+            <Text style={s.muted}>{user?.phoneE164 ?? t(locale, 'browseFreelyOtp')}</Text>
           </View>
           <Pressable style={s.signInBtn} onPress={() => router.push('/login')}>
-            <Text style={s.signInTxt}>OTP Login</Text>
+            <Text style={s.signInTxt}>{t(locale, 'otpLogin')}</Text>
           </Pressable>
         </View>
 
         {/* Customer Settings */}
         <View style={s.card}>
-          <Row icon="location-outline" label="Saved addresses" onPress={() => router.push('/addresses')} />
+          <Row icon="location-outline" label={t(locale, 'savedAddresses')} onPress={() => router.push('/addresses')} />
           <Row
             icon="language-outline"
-            label={`Language · ${locale === 'en' ? 'English' : 'हिंदी'}`}
+            label={t(locale, 'languageRow', { lang: locale === 'en' ? 'English' : 'हिंदी' })}
             onPress={() => setLocale(locale === 'en' ? 'hi' : 'en')}
           />
-          <Row icon="help-circle-outline" label="Help & support tickets" onPress={() => router.push('/support')} />
-          <Row icon="trash-outline" label="Privacy & account deletion" onPress={requestDeletion} last />
+          <Row icon="help-circle-outline" label={t(locale, 'helpAndSupportTickets')} onPress={() => router.push('/support')} />
+          <Row icon="trash-outline" label={t(locale, 'privacyAndDeletion')} onPress={requestDeletion} last />
         </View>
 
         {/* Blueprint Ecosystem Workspaces: Partner, Rider, Operations */}
-        <Text style={s.sectionTitle}>Khana Khajana Ecosystem Portals</Text>
-        <Text style={s.sectionSub}>
-          Switch into the live Partner, Rider, or Operations workspaces to run the full end-to-end marketplace flow.
-        </Text>
+        <Text style={s.sectionTitle}>{t(locale, 'ecosystemPortalsTitle')}</Text>
+        <Text style={s.sectionSub}>{t(locale, 'ecosystemPortalsSub')}</Text>
 
         <View style={s.card}>
           <Row
             icon="storefront-outline"
-            label="Khana Khajana Partner (Restaurant & POS)"
+            label={t(locale, 'partnerPortalRow')}
             onPress={() => router.push('/partner')}
           />
           <Row
             icon="bicycle-outline"
-            label="Khana Khajana Rider (Delivery Partner)"
+            label={t(locale, 'riderPortalRow')}
             onPress={() => router.push('/rider')}
           />
           <Row
             icon="shield-checkmark-outline"
-            label="Khana Khajana Operations & Integration Hub"
+            label={t(locale, 'opsPortalRow')}
             onPress={() => router.push('/ops')}
             last
           />
         </View>
 
-        <Text style={s.version}>Khana Khajana · Blueprint v1.1</Text>
+        <Text style={s.version}>{t(locale, 'appVersion')}</Text>
       </ScrollView>
 
       <BottomNav active="account" />

@@ -1,5 +1,5 @@
 {
-  "name": "@khana-khajana/mobile",
+  "name": "@rasviyo/mobile",
   "private": true,
   "main": "expo-router/entry",
   "scripts": {
@@ -13,8 +13,9 @@
     "@expo/vector-icons": "^14.0.4",
     "@react-navigation/native": "^7.0.14",
     "expo": "~52.0.0",
+    "expo-font": "~13.0.4",
     "expo-router": "~4.0.15",
-    "query-string": "^10.0.1",
+    "query-string": "^7.1.3",
     "react": "18.3.1",
     "react-dom": "^18.3.1",
     "react-native": "0.76.5",

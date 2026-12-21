@@ -6,7 +6,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { apiRequest } from '../src/api';
 import { DietaryBadge, PrimaryButton } from '../src/components/Ui';
 import { useApp } from '../src/context/AppContext';
-import { formatINR } from '../src/i18n';
+import { formatAddressLabel, formatINR, t } from '../src/i18n';
 import { colors, radius } from '../src/theme';
 
 /**
@@ -14,7 +14,7 @@ import { colors, radius } from '../src/theme';
  */
 export default function CartScreen() {
   const router = useRouter();
-  const { cart, selectedAddress, refreshCart } = useApp();
+  const { locale, cart, selectedAddress, refreshCart } = useApp();
   const [offers, setOffers] = useState<any[]>([]);
   const [couponModal, setCouponModal] = useState(false);
 
@@ -30,7 +30,7 @@ export default function CartScreen() {
       await apiRequest(`/cart/items/${lineId}`, { method: 'PATCH', body: { quantity } });
       await refreshCart();
     } catch (e: any) {
-      Alert.alert('Update failed', e.message);
+      Alert.alert(t(locale, 'updateFailed'), e.message);
     }
   };
 
@@ -40,7 +40,7 @@ export default function CartScreen() {
       await refreshCart();
       setCouponModal(false);
     } catch (e: any) {
-      Alert.alert('Coupon ineligible', e.message);
+      Alert.alert(t(locale, 'couponIneligible'), e.message);
     }
   };
 
@@ -56,14 +56,14 @@ export default function CartScreen() {
           <Pressable onPress={() => router.back()} style={s.back}>
             <Ionicons name="arrow-back" size={24} color={colors.ink} />
           </Pressable>
-          <Text style={s.title}>Your cart</Text>
+          <Text style={s.title}>{t(locale, 'yourCart')}</Text>
         </View>
         <View style={s.empty}>
           <Ionicons name="bag-outline" size={48} color={colors.inkMuted} />
-          <Text style={s.emptyTitle}>Your cart is empty</Text>
-          <Text style={s.emptySub}>Add delicious meals from verified local restaurants.</Text>
+          <Text style={s.emptyTitle}>{t(locale, 'cartEmptyTitle')}</Text>
+          <Text style={s.emptySub}>{t(locale, 'cartEmptySub')}</Text>
           <View style={{ marginTop: 18, width: 200 }}>
-            <PrimaryButton label="Browse restaurants" onPress={() => router.replace('/home')} />
+            <PrimaryButton label={t(locale, 'browseRestaurants')} onPress={() => router.replace('/home')} />
           </View>
         </View>
       </SafeAreaView>
@@ -77,7 +77,7 @@ export default function CartScreen() {
           <Ionicons name="arrow-back" size={24} color={colors.ink} />
         </Pressable>
         <View>
-          <Text style={s.title}>Your cart</Text>
+          <Text style={s.title}>{t(locale, 'yourCart')}</Text>
           <Text style={s.sub}>{cart.outletName}</Text>
         </View>
       </View>
@@ -115,15 +115,15 @@ export default function CartScreen() {
           <Ionicons name="pricetag-outline" size={20} color={colors.primary} />
           <View style={{ flex: 1 }}>
             <Text style={s.couponTitle}>
-              {cart.couponCode ? `Applied: ${cart.couponCode}` : 'Apply coupon'}
+              {cart.couponCode ? t(locale, 'couponApplied', { code: cart.couponCode }) : t(locale, 'applyCoupon')}
             </Text>
             <Text style={s.sub}>
-              {cart.couponCode ? 'Tap to change offer' : 'View eligible platform & restaurant offers'}
+              {cart.couponCode ? t(locale, 'tapToChangeOffer') : t(locale, 'viewEligibleOffers')}
             </Text>
           </View>
           {cart.couponCode ? (
             <Pressable onPress={removeCoupon}>
-              <Text style={{ color: colors.error, fontWeight: '800' }}>Remove</Text>
+              <Text style={{ color: colors.error, fontWeight: '800' }}>{t(locale, 'remove')}</Text>
             </Pressable>
           ) : (
             <Ionicons name="chevron-forward" size={18} color={colors.inkSecondary} />
@@ -135,26 +135,25 @@ export default function CartScreen() {
           <Ionicons name="location-outline" size={20} color={colors.primary} />
           <View style={{ flex: 1 }}>
             <Text style={s.couponTitle}>
-              Deliver to {selectedAddress ? selectedAddress.label : 'Select address'}
+              {t(locale, 'deliverToLabel', {
+                label: selectedAddress ? formatAddressLabel(selectedAddress.label, locale) : t(locale, 'selectAddress'),
+              })}
             </Text>
             <Text style={s.sub}>
-              {selectedAddress ? `${selectedAddress.line1}, ${selectedAddress.city}` : 'Tap to choose address'}
+              {selectedAddress ? `${selectedAddress.line1}, ${selectedAddress.city}` : t(locale, 'tapToChooseAddress')}
             </Text>
           </View>
-          <Text style={{ color: colors.primary, fontWeight: '800' }}>Change</Text>
+          <Text style={{ color: colors.primary, fontWeight: '800' }}>{t(locale, 'change')}</Text>
         </Pressable>
 
         <View style={s.noteBox}>
-          <Text style={s.sub}>
-            Item subtotal: <Text style={{ color: colors.ink, fontWeight: '800' }}>{formatINR(cart.subtotalMinor)}</Text>.
-            Final delivery fee, packaging & taxes are calculated live at checkout.
-          </Text>
+          <Text style={s.sub}>{t(locale, 'cartSubtotalNote', { amount: formatINR(cart.subtotalMinor) })}</Text>
         </View>
       </ScrollView>
 
       <View style={s.footer}>
         <PrimaryButton
-          label={`Continue to checkout · ${formatINR(cart.subtotalMinor)}+`}
+          label={t(locale, 'continueToCheckout', { amount: formatINR(cart.subtotalMinor) })}
           onPress={() => router.push('/checkout')}
         />
       </View>
@@ -164,7 +163,7 @@ export default function CartScreen() {
         <View style={s.modalBg}>
           <View style={s.sheet}>
             <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-              <Text style={s.title}>Available offers</Text>
+              <Text style={s.title}>{t(locale, 'availableOffers')}</Text>
               <Pressable onPress={() => setCouponModal(false)}>
                 <Ionicons name="close" size={24} color={colors.ink} />
               </Pressable>
@@ -183,7 +182,7 @@ export default function CartScreen() {
                     onPress={() => applyCoupon(o.code)}
                     style={[s.applyBtn, !o.eligible && { backgroundColor: colors.line }]}
                   >
-                    <Text style={[s.applyTxt, !o.eligible && { color: colors.inkMuted }]}>APPLY</Text>
+                    <Text style={[s.applyTxt, !o.eligible && { color: colors.inkMuted }]}>{t(locale, 'apply')}</Text>
                   </Pressable>
                 </View>
               ))}
