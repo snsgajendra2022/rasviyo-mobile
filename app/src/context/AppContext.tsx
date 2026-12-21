@@ -1,5 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import { apiRequest, setApiAuth } from '../api';
+import { apiRequest, getApiAuthState, setApiAuth } from '../api';
 import type { Locale } from '../i18n';
 
 export interface Outlet {
@@ -167,6 +167,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const refreshAll = useCallback(async () => {
     setLoading(true);
+    const authTokenAtStart = getApiAuthState().token;
     try {
       const [meRes, outletsRes, addrRes, cartRes, favRes] = await Promise.all([
         apiRequest<UserProfile>('/me'),
@@ -175,7 +176,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         apiRequest<Cart>('/cart'),
         apiRequest<Outlet[]>('/me/favorites'),
       ]);
-      setUser(meRes);
+      // Avoid a startup request made before login overwriting the newly logged-in user.
+      if (getApiAuthState().token === authTokenAtStart) {
+        // The API uses a demo customer for anonymous sandbox browsing. Do not show
+        // that fallback identity as if the customer had actually logged in.
+        setUser(authTokenAtStart ? meRes : null);
+      }
       setOutlets(outletsRes);
       setAddresses(addrRes);
       setSelectedAddress((prev) => prev ?? addrRes.find((a) => a.serviceable) ?? addrRes[0] ?? null);

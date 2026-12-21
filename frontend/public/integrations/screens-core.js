@@ -28,46 +28,120 @@
     ['ONDC', 'Model E — ONDC Network'],
   ];
 
+  const REQ = '<span class="req-star" aria-hidden="true">*</span>';
+
+  const NP_FIELD_MAP = {
+    name: 'npName',
+    code: 'npCode',
+    logo: 'npLogo',
+    category: 'npCategory',
+    organization: 'npOrg',
+    ownerName: 'npOwner',
+    websiteUrl: 'npWeb',
+    supportEmail: 'npEmail',
+    supportPhone: 'npPhone',
+    adapterKey: 'npAdapter',
+    authorizationStatus: 'npAuthStatus',
+    apiBaseUrl: 'npBaseUrl',
+    apiVersion: 'npVer',
+    authMethod: 'npAuthMethod',
+    clientId: 'npClientId',
+    apiKey: 'npApiKey',
+    timeoutMs: 'npTimeout',
+    rateLimitPerMinute: 'npRate',
+    description: 'npDesc',
+    orderingModels: 'npModelsGroup',
+    capabilities: 'npCapsGroup',
+    cityIds: 'npCitiesGroup',
+  };
+
+  function clearFormErrors(container) {
+    const scope = container || document;
+    scope.querySelectorAll('.pi-field-error').forEach((node) => node.remove());
+    scope.querySelectorAll('.pi-invalid').forEach((node) => node.classList.remove('pi-invalid'));
+    scope.querySelectorAll('.pi-group-invalid').forEach((node) => node.classList.remove('pi-group-invalid'));
+    scope.querySelectorAll('.form-error-summary').forEach((node) => node.classList.add('hidden'));
+  }
+
+  function setInlineFieldError(elementId, message) {
+    const target = document.getElementById(elementId);
+    if (!target) return null;
+    const isGroup = target.dataset.fieldGroup === 'true';
+    target.classList.add(isGroup ? 'pi-group-invalid' : 'pi-invalid');
+    const host = isGroup ? target : target.parentElement;
+    const existing = host.querySelector('.pi-field-error');
+    if (existing) existing.remove();
+    const note = document.createElement('div');
+    note.className = 'pi-field-error';
+    note.textContent = message;
+    host.appendChild(note);
+    return target;
+  }
+
+  function renderValidationSummary(summaryId, issues, requestId) {
+    const summary = document.getElementById(summaryId);
+    if (!summary) return;
+    if (!issues.length) {
+      summary.classList.add('hidden');
+      return;
+    }
+    const reqNote = requestId ? ` <span class="muted">(Request ID: ${esc(requestId)})</span>` : '';
+    summary.innerHTML = `<strong>Please fix ${issues.length} required field${issues.length === 1 ? '' : 's'} before continuing:</strong>${reqNote}<ul>${issues.map((i) => `<li>${esc(i.message)}</li>`).join('')}</ul>`;
+    summary.classList.remove('hidden');
+  }
+
   function platformFieldErrors(error) {
     const issues = error?.details?.issues || [];
     const labels = {
-      code: 'Use only letters, numbers, hyphens, or underscores (for example: ZOMATO_IN).',
-      supportEmail: 'Enter a valid support email (for example: integrations@company.com).',
-      supportPhone: 'Enter a support phone number with at least 6 characters.',
-      websiteUrl: 'Enter a complete website URL starting with https://.',
-      apiBaseUrl: 'Enter a complete API URL starting with https://.',
-      name: 'Platform name must contain at least 2 characters.',
-      organization: 'Organization must contain at least 2 characters.',
-      ownerName: 'Integration owner must contain at least 2 characters.',
-      orderingModels: 'Select at least one ordering model.',
-      capabilities: 'Select at least one integration capability.',
+      code: 'Platform Code: use only letters, numbers, hyphens, or underscores (e.g. ZOMATO_IN).',
+      supportEmail: 'Support Email: enter a valid email address (e.g. integrations@company.com).',
+      supportPhone: 'Support Phone: enter a valid phone number (at least 6 characters).',
+      websiteUrl: 'Website URL: enter a full public URL starting with https://.',
+      apiBaseUrl: 'API Base URL: enter a full public HTTPS endpoint starting with https://.',
+      name: 'Platform Name: must contain at least 2 characters.',
+      logo: 'Logo Monogram: enter 1 to 4 characters (e.g. ZM, SW).',
+      organization: 'Business Organization: must contain at least 2 characters.',
+      ownerName: 'Integration Owner: must contain at least 2 characters.',
+      apiVersion: 'API Version: enter a version string (e.g. v1).',
+      clientId: 'Client ID is required for OAuth 2.0 Client Credentials.',
+      apiKey: 'API Key / Client Secret is required for live external API authentication.',
+      timeoutMs: 'Timeout must be between 1,000 ms and 60,000 ms.',
+      rateLimitPerMinute: 'Rate Limit must be between 1 and 10,000 requests/min.',
+      description: 'Description: enter a short description (at least 5 characters).',
+      orderingModels: 'Supported Ordering Models: select at least one model.',
+      capabilities: 'Integration Capabilities: select at least one capability.',
+      cityIds: 'Initial City Coverage: select at least one city.',
     };
-    return issues.map((issue) => ({
-      path: issue.path?.[0],
-      message: labels[issue.path?.[0]] || issue.message || 'Check this value.',
-    }));
+    return issues.map((issue) => {
+      const key = Array.isArray(issue.path) ? issue.path[0] : issue.path;
+      return {
+        path: key,
+        message: issue.message || labels[key] || 'Please check this field.',
+      };
+    });
   }
 
-  function showPlatformFormErrors(error) {
+  function showPlatformFormErrors(error, fieldMap = NP_FIELD_MAP, summaryId = 'npFormErrors') {
     const issues = platformFieldErrors(error);
-    document.querySelectorAll('.pi-field-error').forEach((el) => el.remove());
-    document.querySelectorAll('.pi-invalid').forEach((el) => el.classList.remove('pi-invalid'));
-    let summary = document.getElementById('npFormErrors');
-    if (!summary) return;
-    const requestId = error?.requestId ? ` Request ID: ${error.requestId}` : '';
-    summary.innerHTML = `<strong>Fix ${issues.length || 1} field${issues.length === 1 ? '' : 's'} before registering.</strong>${requestId}<ul>${(issues.length ? issues : [{ message: error.message }]).map((i) => `<li>${esc(i.message)}</li>`).join('')}</ul>`;
-    summary.classList.remove('hidden');
+    clearFormErrors(document);
+    renderValidationSummary(
+      summaryId,
+      issues.length ? issues : [{ message: error.message || 'Validation failed.' }],
+      error?.requestId
+    );
+    let firstInvalid = null;
     issues.forEach(({ path, message }) => {
-      const input = document.getElementById(`np${path.charAt(0).toUpperCase()}${path.slice(1)}`);
-      if (input) {
-        input.classList.add('pi-invalid');
-        const note = document.createElement('div');
-        note.className = 'pi-field-error';
-        note.textContent = message;
-        input.parentElement.appendChild(note);
-      }
+      const id = fieldMap[path] || (path ? `np${path.charAt(0).toUpperCase()}${path.slice(1)}` : '');
+      const el = id ? setInlineFieldError(id, message) : null;
+      if (el && !firstInvalid) firstInvalid = el;
     });
-    summary.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    if (firstInvalid) {
+      firstInvalid.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      if (typeof firstInvalid.focus === 'function') firstInvalid.focus({ preventScroll: true });
+    } else {
+      const summary = document.getElementById(summaryId);
+      if (summary) summary.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
   }
 
   registerScreens({
@@ -231,10 +305,12 @@
               <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">
                 ${
                   existing
-                    ? `<button class="btn sm sync-existing" data-id="${existing.id}">Sync All Products</button>
+                    ? `<button class="btn sm sync-existing" data-id="${existing.id}">Sync Live Products</button>
                        <button class="btn secondary sm manage-existing" data-id="${existing.id}">Manage</button>`
-                    : `<button class="btn sm connect-now" data-idx="${idx}">Connect &amp; Sync Products</button>
-                       <button class="btn secondary sm use-tpl" data-idx="${idx}">Configure Credentials</button>`
+                    : t.adapterKey === 'direct_rasviyo'
+                      ? `<button class="btn sm connect-now" data-idx="${idx}">Connect &amp; Sync Live</button>
+                         <button class="btn secondary sm use-tpl" data-idx="${idx}">Configure</button>`
+                      : `<button class="btn sm use-tpl" data-idx="${idx}">Connect Live API</button>`
                 }
               </div>
             </div>`;
@@ -324,163 +400,423 @@
       const tpl = ctx.prefillTemplate;
       const geo = await api('/admin/geo/hierarchy');
       const avail = await api('/admin/integrations/available');
+      const defaultAdapter = tpl?.adapterKey || avail.adapters.find((a) => a.adapterKey === 'custom_rest_adapter')?.adapterKey || avail.adapters[0]?.adapterKey || 'direct_rasviyo';
+      const defaultAuth = defaultAdapter === 'direct_rasviyo' ? 'NONE' : 'API_KEY';
 
       el.innerHTML = `
         <div class="card card-pad">
-          <h3 style="margin-top:0">Register New Integration Platform</h3>
-          <p class="muted">Credentials are encrypted with AES-256-GCM on the backend vault. HTTPS public URLs only (SSRF guard active).</p>
-          <div class="pi-form-grid">
-            <div class="field"><label>Platform Name</label><input id="npName" value="${esc(tpl?.name || '')}" placeholder="e.g. UrbanPiper / ONDC Seller NP" /></div>
-            <div class="field"><label>Platform Code</label><input id="npCode" value="${esc(tpl?.code ? tpl.code + '_' + Math.floor(Math.random() * 90 + 10) : '')}" placeholder="e.g. URBANPIPER_IN" pattern="[A-Za-z0-9_-]+" /><small class="field-help">Letters, numbers, hyphens and underscores only.</small></div>
-            <div class="field"><label>Logo Monogram</label><input id="npLogo" value="${esc(tpl?.logo || 'PL')}" maxlength="4" /></div>
-            <div class="field">
-              <label>Platform Category</label>
-              <select id="npCategory">
-                ${['AGGREGATOR_MARKETPLACE','ONDC_NETWORK','RESTAURANT_WEBSITE','RESTAURANT_CHAIN','CLOUD_KITCHEN','INDEPENDENT_DELIVERY_APP','POS_SYSTEM','ERP_SYSTEM','HOTEL_RESTAURANT','QR_ORDERING','CUSTOM_API']
-                  .map((c) => `<option value="${c}" ${tpl?.category === c ? 'selected' : ''}>${c}</option>`)
-                  .join('')}
-              </select>
+          <div class="pi-form-header">
+            <div>
+              <h3 style="margin:0">Register New Integration Platform</h3>
+              <p class="muted" style="margin:4px 0 0">
+                Credentials are encrypted with AES-256-GCM in the backend vault. Public HTTPS endpoints only (SSRF guard active).
+              </p>
             </div>
-            <div class="field"><label>Business Organization</label><input id="npOrg" placeholder="e.g. Partner Commerce Pvt Ltd" /></div>
-            <div class="field"><label>Integration Owner</label><input id="npOwner" value="Super Admin Team" /></div>
-            <div class="field"><label>Website URL (HTTPS)</label><input id="npWeb" type="url" value="${esc(tpl?.defaultBaseUrl?.replace(/\/api.*/, '') || 'https://partner.example.com')}" /><small class="field-help">Must begin with https://</small></div>
-            <div class="field"><label>Support Email</label><input id="npEmail" type="email" value="integrations@partner.example.com" placeholder="integrations@company.com" /></div>
-            <div class="field"><label>Support Phone</label><input id="npPhone" type="tel" value="+91-1800-555-0199" placeholder="+91 1800 555 0199" /></div>
-            <div class="field">
-              <label>Integration Adapter</label>
-              <select id="npAdapter">
-                ${avail.adapters.map((a) => `<option value="${a.adapterKey}" ${tpl?.adapterKey === a.adapterKey ? 'selected' : ''}>${esc(a.displayName)}</option>`).join('')}
-              </select>
-            </div>
-            <div class="field">
-              <label>Authorization Status</label>
-              <select id="npAuthStatus">
-                <option value="AUTHORIZED" selected>AUTHORIZED (Live Production)</option>
-                <option value="PENDING_AUTHORIZATION">PENDING_AUTHORIZATION</option>
-                <option value="SANDBOX_DEMO">Partner Staging</option>
-              </select>
-            </div>
-            <div class="field"><label>API Base URL (HTTPS only)</label><input id="npBaseUrl" type="url" value="${esc(tpl?.defaultBaseUrl || 'https://api.partner.example.com/v1')}" /><small class="field-help">Public HTTPS endpoint only.</small></div>
-            <div class="field"><label>API Version</label><input id="npVer" value="v1" /></div>
-            <div class="field">
-              <label>Authentication Method</label>
-              <select id="npAuthMethod">
-                <option value="OAUTH2_CLIENT_CREDENTIALS">OAuth 2.0 Client Credentials</option>
-                <option value="API_KEY">API Key</option>
-                <option value="BEARER_TOKEN">Bearer Token</option>
-                <option value="HMAC_SIGNED">HMAC Signed</option>
-              </select>
-            </div>
-            <div class="field"><label>Client ID</label><input id="npClientId" placeholder="client_id_..." /></div>
-            <div class="field"><label>API Key / Client Secret (Encrypted at rest)</label><input id="npApiKey" type="password" placeholder="Stored in AES-256-GCM vault" /></div>
-            <div class="field"><label>Timeout (ms)</label><input id="npTimeout" type="number" value="8000" /></div>
-            <div class="field"><label>Rate Limit (req/min)</label><input id="npRate" type="number" value="120" /></div>
-          </div>
-
-          <div class="field"><label>Description</label><textarea id="npDesc" rows="2">${esc(tpl?.description || '')}</textarea></div>
-
-          <div class="field">
-            <label>Supported Ordering Models</label>
-            <div class="chips">
-              ${ALL_MODELS.map(
-                ([k, label]) =>
-                  `<label class="pi-check"><input type="checkbox" class="np-model" value="${k}" ${(tpl?.supportedOrderingModels || ['RESTAURANT_WEBSITE']).includes(k) ? 'checked' : ''} /> ${esc(label)}</label>`
-              ).join('')}
-            </div>
-          </div>
-
-          <div class="field">
-            <label>Integration Capabilities (15 Standard Capabilities)</label>
-            <div class="chips">
-              ${ALL_CAPS.map(
-                (cap) =>
-                  `<label class="pi-check"><input type="checkbox" class="np-cap" value="${cap}" ${(tpl?.defaultCapabilities || ['RESTAURANT_SYNC', 'MENU_SYNC', 'PRICE_SYNC', 'ORDER_PLACEMENT']).includes(cap) ? 'checked' : ''} /> ${cap}</label>`
-              ).join('')}
-            </div>
-          </div>
-
-          <div class="field">
-            <label>Initial City Coverage</label>
-            <div class="chips">
-              ${geo.cities
-                .slice(0, 12)
-                .map(
-                  (c) =>
-                    `<label class="pi-check"><input type="checkbox" class="np-city" value="${c.id}" ${c.id === 'city_gwalior' ? 'checked' : ''} /> ${esc(c.name)}</label>`
-                )
-                .join('')}
-            </div>
+            <div class="muted" style="font-size:12px;font-weight:700">${REQ} Required fields</div>
           </div>
 
           <div id="npFormErrors" class="form-error-summary hidden" role="alert"></div>
-          <button class="btn" id="saveNewPlatformBtn">Register Platform Integration</button>
+
+          <!-- SECTION 1: PLATFORM IDENTITY -->
+          <div class="pi-form-section">
+            <div class="pi-section-head">
+              <span class="pi-step-num">1</span>
+              <div>
+                <h4>Platform Identity &amp; Ownership</h4>
+                <p>Basic partner details used across Super Admin, catalogs, and order routing.</p>
+              </div>
+            </div>
+            <div class="pi-form-grid">
+              <div class="field">
+                <label for="npName">Platform Name ${REQ}</label>
+                <input id="npName" required value="${esc(tpl?.name || '')}" placeholder="e.g. Restron / UrbanPiper / Zomato Partner" />
+              </div>
+              <div class="field">
+                <label for="npCode">Platform Code ${REQ}</label>
+                <input id="npCode" required value="${esc(tpl?.code || '')}" placeholder="e.g. RESTRON_IN" pattern="[A-Za-z0-9_-]+" />
+                <small class="field-help">Auto-generated from name. Uppercase letters, numbers, hyphens, or underscores.</small>
+              </div>
+              <div class="field">
+                <label for="npLogo">Logo Monogram ${REQ}</label>
+                <input id="npLogo" required value="${esc(tpl?.logo || '')}" placeholder="e.g. RS" maxlength="4" />
+              </div>
+              <div class="field">
+                <label for="npCategory">Platform Category ${REQ}</label>
+                <select id="npCategory">
+                  ${['AGGREGATOR_MARKETPLACE','ONDC_NETWORK','RESTAURANT_WEBSITE','RESTAURANT_CHAIN','CLOUD_KITCHEN','INDEPENDENT_DELIVERY_APP','POS_SYSTEM','ERP_SYSTEM','HOTEL_RESTAURANT','QR_ORDERING','CUSTOM_API']
+                    .map((c) => `<option value="${c}" ${tpl?.category === c ? 'selected' : ''}>${c}</option>`)
+                    .join('')}
+                </select>
+              </div>
+              <div class="field">
+                <label for="npOrg">Business Organization ${REQ}</label>
+                <input id="npOrg" required value="${esc(tpl ? cleanName(tpl.name) + ' Commerce Pvt Ltd' : '')}" placeholder="e.g. Restron Hospitality Pvt Ltd" />
+              </div>
+              <div class="field">
+                <label for="npOwner">Integration Owner ${REQ}</label>
+                <input id="npOwner" required value="Super Admin Team" placeholder="e.g. Super Admin Team" />
+              </div>
+            </div>
+            <div class="field" style="margin-bottom:0">
+              <label for="npDesc">Description ${REQ}</label>
+              <textarea id="npDesc" rows="2" placeholder="Describe what restaurants, menus, and orders this integration syncs...">${esc(tpl?.description || '')}</textarea>
+            </div>
+          </div>
+
+          <!-- SECTION 2: CONTACT & DOMAIN -->
+          <div class="pi-form-section">
+            <div class="pi-section-head">
+              <span class="pi-step-num">2</span>
+              <div>
+                <h4>Website &amp; Support Contact</h4>
+                <p>Verified public website and technical support contact for partner escalations.</p>
+              </div>
+            </div>
+            <div class="pi-form-grid" style="margin-bottom:0">
+              <div class="field">
+                <label for="npWeb">Website URL (HTTPS) ${REQ}</label>
+                <input id="npWeb" required type="url" value="${esc(tpl?.defaultBaseUrl ? tpl.defaultBaseUrl.replace(/\/api.*|\/v\d+.*/, '') : 'https://rasviyo.in')}" placeholder="https://partner-portal.com" />
+                <small class="field-help">Must start with https://</small>
+              </div>
+              <div class="field">
+                <label for="npEmail">Support Email ${REQ}</label>
+                <input id="npEmail" required type="email" value="${esc(tpl ? 'integrations@' + tpl.code.toLowerCase().replace(/[^a-z0-9]/g, '') + '.in' : 'integrations@rasviyo.in')}" placeholder="integrations@company.com" />
+              </div>
+              <div class="field">
+                <label for="npPhone">Support Phone ${REQ}</label>
+                <input id="npPhone" required type="tel" value="+91-1800-555-0199" placeholder="+91-1800-555-0199" />
+              </div>
+            </div>
+          </div>
+
+          <!-- SECTION 3: LIVE API CONNECTION & CREDENTIALS -->
+          <div class="pi-form-section">
+            <div class="pi-section-head">
+              <span class="pi-step-num">3</span>
+              <div>
+                <h4>Live API Endpoint &amp; Authentication</h4>
+                <p>Enter your partner API URL and credentials. Rasviyo will immediately connect and run a full product sync.</p>
+              </div>
+            </div>
+            <div class="pi-form-grid" style="margin-bottom:0">
+              <div class="field">
+                <label for="npAdapter">Integration Adapter ${REQ}</label>
+                <select id="npAdapter">
+                  ${avail.adapters.map((a) => `<option value="${a.adapterKey}" ${defaultAdapter === a.adapterKey ? 'selected' : ''}>${esc(a.displayName)}</option>`).join('')}
+                </select>
+              </div>
+              <div class="field">
+                <label for="npAuthStatus">Authorization Status ${REQ}</label>
+                <select id="npAuthStatus">
+                  <option value="AUTHORIZED" selected>AUTHORIZED (Live Production)</option>
+                  <option value="PENDING_AUTHORIZATION">PENDING_AUTHORIZATION</option>
+                  <option value="SANDBOX_DEMO">Partner Staging</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="npBaseUrl">API Base URL (HTTPS only) ${REQ}</label>
+                <input id="npBaseUrl" required type="url" value="${esc(tpl?.defaultBaseUrl || '')}" placeholder="https://api.partner.com/v1" />
+                <small class="field-help">Public HTTPS endpoint only (e.g. https://restron.mytiny.us/api/v1).</small>
+              </div>
+              <div class="field">
+                <label for="npVer">API Version ${REQ}</label>
+                <input id="npVer" required value="v1" placeholder="v1" />
+              </div>
+              <div class="field">
+                <label for="npAuthMethod">Authentication Method ${REQ}</label>
+                <select id="npAuthMethod">
+                  <option value="API_KEY" ${defaultAuth === 'API_KEY' ? 'selected' : ''}>API Key (X-API-Key)</option>
+                  <option value="OAUTH2_CLIENT_CREDENTIALS" ${defaultAuth === 'OAUTH2_CLIENT_CREDENTIALS' ? 'selected' : ''}>OAuth 2.0 Client Credentials</option>
+                  <option value="BEARER_TOKEN" ${defaultAuth === 'BEARER_TOKEN' ? 'selected' : ''}>Bearer Token</option>
+                  <option value="HMAC_SIGNED" ${defaultAuth === 'HMAC_SIGNED' ? 'selected' : ''}>HMAC-SHA256 Signed</option>
+                  <option value="NONE" ${defaultAuth === 'NONE' ? 'selected' : ''}>None (Internal / Public Feed)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="npClientId" id="npClientIdLabel">Client ID</label>
+                <input id="npClientId" placeholder="client_id_..." />
+              </div>
+              <div class="field">
+                <label for="npApiKey" id="npApiKeyLabel">API Key / Client Secret ${defaultAuth !== 'NONE' ? REQ : ''}</label>
+                <input id="npApiKey" type="password" placeholder="Encrypted in AES-256-GCM vault" />
+                <small class="field-help">Stored encrypted on the server; never shown in plaintext.</small>
+              </div>
+              <div class="field">
+                <label for="npTimeout">Timeout (ms) ${REQ}</label>
+                <input id="npTimeout" required type="number" min="1000" max="60000" value="8000" />
+              </div>
+              <div class="field">
+                <label for="npRate">Rate Limit (req/min) ${REQ}</label>
+                <input id="npRate" required type="number" min="1" max="10000" value="120" />
+              </div>
+            </div>
+          </div>
+
+          <!-- SECTION 4: ORDERING MODELS, CAPABILITIES & COVERAGE -->
+          <div class="pi-form-section">
+            <div class="pi-section-head">
+              <span class="pi-step-num">4</span>
+              <div>
+                <h4>Ordering Models, Capabilities &amp; City Coverage</h4>
+                <p>Select how orders route and which cities receive synced restaurants &amp; products.</p>
+              </div>
+            </div>
+
+            <div class="field" id="npModelsGroup" data-field-group="true">
+              <div class="pi-chip-toolbar">
+                <label style="margin:0">Supported Ordering Models ${REQ}</label>
+              </div>
+              <div class="chips">
+                ${ALL_MODELS.map(
+                  ([k, label]) =>
+                    `<label class="pi-check"><input type="checkbox" class="np-model" value="${k}" ${(tpl?.supportedOrderingModels || ['RESTAURANT_WEBSITE']).includes(k) ? 'checked' : ''} /> ${esc(label)}</label>`
+                ).join('')}
+              </div>
+            </div>
+
+            <div class="field" id="npCapsGroup" data-field-group="true">
+              <div class="pi-chip-toolbar">
+                <label style="margin:0">Integration Capabilities (15 Standard Capabilities) ${REQ}</label>
+                <div class="pi-chip-actions">
+                  <button type="button" id="npCapsAll">Select All</button>
+                  <button type="button" id="npCapsClear">Clear</button>
+                </div>
+              </div>
+              <div class="chips">
+                ${ALL_CAPS.map(
+                  (cap) =>
+                    `<label class="pi-check"><input type="checkbox" class="np-cap" value="${cap}" ${(tpl?.defaultCapabilities || ['RESTAURANT_SYNC', 'MENU_SYNC', 'FOOD_ITEM_SYNC', 'PRICE_SYNC', 'AVAILABILITY_SYNC', 'ORDER_PLACEMENT']).includes(cap) ? 'checked' : ''} /> ${cap}</label>`
+                ).join('')}
+              </div>
+            </div>
+
+            <div class="field" id="npCitiesGroup" data-field-group="true" style="margin-bottom:0">
+              <div class="pi-chip-toolbar">
+                <label style="margin:0">Initial City Coverage ${REQ}</label>
+                <div class="pi-chip-actions">
+                  <button type="button" id="npCitiesAll">Select All</button>
+                  <button type="button" id="npCitiesClear">Clear</button>
+                </div>
+              </div>
+              <div class="chips">
+                ${geo.cities
+                  .slice(0, 12)
+                  .map(
+                    (c) =>
+                      `<label class="pi-check"><input type="checkbox" class="np-city" value="${c.id}" ${c.id === 'city_gwalior' ? 'checked' : ''} /> ${esc(c.name)}</label>`
+                  )
+                  .join('')}
+              </div>
+            </div>
+          </div>
+
+          <div class="pi-sticky-actions">
+            <div class="muted" id="npStatusHint" style="font-size:12.5px">
+              Registering will save your encrypted credentials and immediately run a <strong>FULL Live Sync</strong>.
+            </div>
+            <div style="display:flex;gap:10px;align-items:center">
+              <button type="button" class="btn secondary" id="npCancelBtn">Back to Available</button>
+              <button type="button" class="btn" id="saveNewPlatformBtn">Register &amp; Start Live Sync</button>
+            </div>
+          </div>
         </div>
       `;
 
+      // Auto-generate code & monogram from Platform Name if user hasn't manually edited them
+      let codeTouched = Boolean(tpl?.code);
+      let logoTouched = Boolean(tpl?.logo);
+      const nameInput = document.getElementById('npName');
+      const codeInput = document.getElementById('npCode');
+      const logoInput = document.getElementById('npLogo');
+      const adapterSelect = document.getElementById('npAdapter');
+      const authSelect = document.getElementById('npAuthMethod');
+
+      function updateCredentialLabels() {
+        const isDirect = adapterSelect.value === 'direct_rasviyo';
+        const method = authSelect.value;
+        const needClientId = !isDirect && method === 'OAUTH2_CLIENT_CREDENTIALS';
+        const needSecret = !isDirect && method !== 'NONE';
+        document.getElementById('npClientIdLabel').innerHTML = needClientId ? `Client ID ${REQ}` : 'Client ID';
+        document.getElementById('npApiKeyLabel').innerHTML = needSecret
+          ? `API Key / Client Secret ${REQ}`
+          : 'API Key / Client Secret (Optional)';
+      }
+      updateCredentialLabels();
+      adapterSelect.onchange = updateCredentialLabels;
+      authSelect.onchange = updateCredentialLabels;
+
+      codeInput.oninput = () => {
+        codeTouched = true;
+      };
+      logoInput.oninput = () => {
+        logoTouched = true;
+      };
+      nameInput.oninput = () => {
+        const val = nameInput.value.trim();
+        if (!codeTouched) {
+          codeInput.value = val.toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 24);
+        }
+        if (!logoTouched) {
+          const initials = val
+            .split(/\s+/)
+            .filter(Boolean)
+            .slice(0, 2)
+            .map((w) => w[0].toUpperCase())
+            .join('');
+          logoInput.value = initials || val.slice(0, 2).toUpperCase();
+        }
+      };
+
+      // Quick Select All / Clear toggles
+      document.getElementById('npCapsAll').onclick = () => el.querySelectorAll('.np-cap').forEach((c) => (c.checked = true));
+      document.getElementById('npCapsClear').onclick = () => el.querySelectorAll('.np-cap').forEach((c) => (c.checked = false));
+      document.getElementById('npCitiesAll').onclick = () => el.querySelectorAll('.np-city').forEach((c) => (c.checked = true));
+      document.getElementById('npCitiesClear').onclick = () => el.querySelectorAll('.np-city').forEach((c) => (c.checked = false));
+      document.getElementById('npCancelBtn').onclick = () => ctx.navigate('available');
+
+      // Clear inline error as soon as user edits a field
+      el.querySelectorAll('input, select, textarea').forEach((ctrl) => {
+        const clearSelf = () => {
+          ctrl.classList.remove('pi-invalid');
+          const err = ctrl.parentElement?.querySelector('.pi-field-error');
+          if (err) err.remove();
+          const group = ctrl.closest('[data-field-group="true"]');
+          if (group) {
+            group.classList.remove('pi-group-invalid');
+            const gErr = group.querySelector('.pi-field-error');
+            if (gErr) gErr.remove();
+          }
+        };
+        ctrl.addEventListener('input', clearSelf);
+        ctrl.addEventListener('change', clearSelf);
+      });
+
       document.getElementById('saveNewPlatformBtn').onclick = async () => {
+        const btn = document.getElementById('saveNewPlatformBtn');
+        const hint = document.getElementById('npStatusHint');
         try {
-          document.getElementById('npFormErrors').classList.add('hidden');
-          document.querySelectorAll('.pi-field-error').forEach((el) => el.remove());
-          document.querySelectorAll('.pi-invalid').forEach((el) => el.classList.remove('pi-invalid'));
+          clearFormErrors(el);
+          const name = nameInput.value.trim();
+          const code = codeInput.value.trim().toUpperCase().replace(/\s+/g, '_');
+          codeInput.value = code;
+          const logo = logoInput.value.trim().toUpperCase();
+          logoInput.value = logo;
+          const organization = document.getElementById('npOrg').value.trim();
+          const ownerName = document.getElementById('npOwner').value.trim();
+          const description = document.getElementById('npDesc').value.trim();
+          const websiteUrl = document.getElementById('npWeb').value.trim();
+          const apiBaseUrl = document.getElementById('npBaseUrl').value.trim();
+          const apiVersion = document.getElementById('npVer').value.trim();
+          const supportEmail = document.getElementById('npEmail').value.trim();
+          const supportPhone = document.getElementById('npPhone').value.trim();
+          const adapterKey = adapterSelect.value;
+          const authMethod = authSelect.value;
+          const clientId = document.getElementById('npClientId').value.trim();
+          const apiKey = document.getElementById('npApiKey').value.trim();
+          const timeoutMs = Number(document.getElementById('npTimeout').value);
+          const rateLimitPerMinute = Number(document.getElementById('npRate').value);
           const orderingModels = [...document.querySelectorAll('.np-model:checked')].map((i) => i.value);
           const capabilities = [...document.querySelectorAll('.np-cap:checked')].map((i) => i.value);
           const cityIds = [...document.querySelectorAll('.np-city:checked')].map((i) => i.value);
-          const code = document.getElementById('npCode').value.trim().toUpperCase().replace(/\s+/g, '_');
-          document.getElementById('npCode').value = code;
-          const websiteUrl = document.getElementById('npWeb').value.trim();
-          const apiBaseUrl = document.getElementById('npBaseUrl').value.trim();
-          const supportEmail = document.getElementById('npEmail').value.trim();
-          const supportPhone = document.getElementById('npPhone').value.trim();
+
           const clientErrors = [];
-          if (!/^[A-Z0-9_-]+$/.test(code)) clientErrors.push({ path: 'code', message: 'Use only letters, numbers, hyphens, or underscores.' });
-          if (!/^https:\/\//i.test(websiteUrl)) clientErrors.push({ path: 'websiteUrl', message: 'Website URL must start with https://.' });
-          if (!/^https:\/\//i.test(apiBaseUrl)) clientErrors.push({ path: 'apiBaseUrl', message: 'API Base URL must start with https://.' });
-          if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(supportEmail)) clientErrors.push({ path: 'supportEmail', message: 'Enter a valid support email.' });
-          if (supportPhone.length < 6) clientErrors.push({ path: 'supportPhone', message: 'Support phone must be at least 6 characters.' });
-          if (!orderingModels.length) clientErrors.push({ path: 'orderingModels', message: 'Select at least one ordering model.' });
-          if (!capabilities.length) clientErrors.push({ path: 'capabilities', message: 'Select at least one integration capability.' });
+          if (name.length < 2) clientErrors.push({ path: 'name', message: 'Platform Name is required (at least 2 characters).' });
+          if (!code || !/^[A-Z0-9_-]{2,32}$/.test(code)) {
+            clientErrors.push({ path: 'code', message: 'Platform Code is required (2–32 chars: letters, numbers, hyphens, underscores).' });
+          }
+          if (!logo || logo.length > 4) clientErrors.push({ path: 'logo', message: 'Logo Monogram is required (1–4 characters).' });
+          if (organization.length < 2) clientErrors.push({ path: 'organization', message: 'Business Organization is required (at least 2 characters).' });
+          if (ownerName.length < 2) clientErrors.push({ path: 'ownerName', message: 'Integration Owner is required (at least 2 characters).' });
+          if (description.length < 5) clientErrors.push({ path: 'description', message: 'Description is required (at least 5 characters).' });
+          if (!/^https:\/\/[^\s/$.?#].[^\s]*$/i.test(websiteUrl)) {
+            clientErrors.push({ path: 'websiteUrl', message: 'Website URL must be a valid public URL starting with https://.' });
+          }
+          if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(supportEmail)) {
+            clientErrors.push({ path: 'supportEmail', message: 'Enter a valid Support Email address (e.g. integrations@company.com).' });
+          }
+          if (supportPhone.length < 6) {
+            clientErrors.push({ path: 'supportPhone', message: 'Support Phone is required (at least 6 characters).' });
+          }
+          if (!/^https:\/\/[^\s/$.?#].[^\s]*$/i.test(apiBaseUrl)) {
+            clientErrors.push({ path: 'apiBaseUrl', message: 'API Base URL is required and must start with https://.' });
+          }
+          if (!apiVersion) clientErrors.push({ path: 'apiVersion', message: 'API Version is required (e.g. v1).' });
+          if (adapterKey !== 'direct_rasviyo' && authMethod === 'OAUTH2_CLIENT_CREDENTIALS' && !clientId) {
+            clientErrors.push({ path: 'clientId', message: 'Client ID is required for OAuth 2.0 Client Credentials.' });
+          }
+          if (adapterKey !== 'direct_rasviyo' && authMethod !== 'NONE' && !apiKey) {
+            clientErrors.push({ path: 'apiKey', message: 'API Key / Client Secret is required to authenticate live API calls.' });
+          }
+          if (!Number.isFinite(timeoutMs) || timeoutMs < 1000 || timeoutMs > 60000) {
+            clientErrors.push({ path: 'timeoutMs', message: 'Timeout must be between 1,000 and 60,000 ms.' });
+          }
+          if (!Number.isFinite(rateLimitPerMinute) || rateLimitPerMinute < 1 || rateLimitPerMinute > 10000) {
+            clientErrors.push({ path: 'rateLimitPerMinute', message: 'Rate Limit must be between 1 and 10,000 requests/min.' });
+          }
+          if (!orderingModels.length) clientErrors.push({ path: 'orderingModels', message: 'Select at least one Supported Ordering Model.' });
+          if (!capabilities.length) clientErrors.push({ path: 'capabilities', message: 'Select at least one Integration Capability.' });
+          if (!cityIds.length) clientErrors.push({ path: 'cityIds', message: 'Select at least one city under Initial City Coverage.' });
+
           if (clientErrors.length) {
             showPlatformFormErrors({ details: { issues: clientErrors }, message: 'Please review the highlighted fields.' });
             return;
           }
+
+          btn.disabled = true;
+          btn.textContent = 'Registering & Syncing Live...';
+          hint.innerHTML = 'Saving encrypted credentials and connecting to live API...';
+
           const created = await api('/admin/integrations/platforms', {
             method: 'POST',
             body: {
-              name: document.getElementById('npName').value,
+              name,
               code,
-              logo: document.getElementById('npLogo').value || 'PL',
+              logo,
               category: document.getElementById('npCategory').value,
-              organization: document.getElementById('npOrg').value || 'Partner Org',
-              ownerName: document.getElementById('npOwner').value || 'Super Admin',
+              organization,
+              ownerName,
               websiteUrl,
               supportEmail,
               supportPhone,
-              adapterKey: document.getElementById('npAdapter').value,
+              adapterKey,
               authorizationStatus: document.getElementById('npAuthStatus').value,
               isSandbox: document.getElementById('npAuthStatus').value !== 'AUTHORIZED',
               apiBaseUrl,
-              apiVersion: document.getElementById('npVer').value,
-              authMethod: document.getElementById('npAuthMethod').value,
-              clientId: document.getElementById('npClientId').value || undefined,
-              apiKey: document.getElementById('npApiKey').value || undefined,
-              timeoutMs: Number(document.getElementById('npTimeout').value || 8000),
-              rateLimitPerMinute: Number(document.getElementById('npRate').value || 120),
-              description: document.getElementById('npDesc').value,
+              apiVersion,
+              authMethod,
+              clientId: clientId || undefined,
+              apiKey: apiKey || undefined,
+              timeoutMs,
+              rateLimitPerMinute,
+              description,
               orderingModels,
               capabilities,
               cityIds,
               pinCodes: ['474011'],
             },
           });
+
+          hint.innerHTML = `Platform <strong>${esc(created.name)}</strong> registered. Running FULL product sync...`;
           const job = await api('/admin/integrations/sync/trigger', {
             method: 'POST',
             body: { platformId: created.id, syncType: 'FULL' },
-          }).catch(() => null);
-          toast(`Connected ${created.name}${job?.summary ? ` · ${job.summary}` : ''}`);
+          }).catch((syncErr) => ({ state: 'FAILED', summary: syncErr.message }));
+
+          toast(
+            job?.state === 'COMPLETED'
+              ? `Connected ${created.name} · ${job.summary}`
+              : `Registered ${created.name} · Sync ${job?.state || 'notice'}: ${job?.summary || 'Check API endpoint & credentials'}`
+          );
           ctx.navigate('platform-overview', { platformId: created.id, template: null });
         } catch (e) {
-          if (e.code === 'INVALID_PLATFORM_CONFIG') showPlatformFormErrors(e);
-          else toast(e.message);
+          btn.disabled = false;
+          btn.textContent = 'Register & Start Live Sync';
+          hint.innerHTML = 'Fix any highlighted issues and try again.';
+          if (e.code === 'INVALID_PLATFORM_CONFIG' || e.details?.issues) showPlatformFormErrors(e);
+          else {
+            renderValidationSummary('npFormErrors', [{ message: e.message || 'Could not register platform.' }], e.requestId);
+            toast(e.message);
+          }
         }
       };
     },
@@ -491,17 +827,24 @@
       const p = detail.platform;
       el.innerHTML = `
         <div class="card card-pad">
-          <h3 style="margin-top:0">Edit Platform — ${esc(p.name)}</h3>
+          <div class="pi-form-header">
+            <div>
+              <h3 style="margin:0">Edit Platform — ${esc(p.name)}</h3>
+              <p class="muted" style="margin:4px 0 0">Update business identity, support contact, or sync schedule.</p>
+            </div>
+            <div class="muted" style="font-size:12px;font-weight:700">${REQ} Required fields</div>
+          </div>
+          <div id="epFormErrors" class="form-error-summary hidden" role="alert"></div>
           <div class="pi-form-grid">
-            <div class="field"><label>Name</label><input id="epName" value="${esc(p.name)}" /></div>
-            <div class="field"><label>Organization</label><input id="epOrg" value="${esc(p.organization)}" /></div>
-            <div class="field"><label>Integration Owner</label><input id="epOwner" value="${esc(p.ownerName)}" /></div>
-            <div class="field"><label>Website URL</label><input id="epWeb" value="${esc(p.websiteUrl)}" /></div>
-            <div class="field"><label>Support Email</label><input id="epEmail" value="${esc(p.supportEmail)}" /></div>
-            <div class="field"><label>Support Phone</label><input id="epPhone" value="${esc(p.supportPhone)}" /></div>
-            <div class="field"><label>Sync Schedule (minutes)</label><input id="epSched" type="number" value="${p.syncScheduleMinutes}" /></div>
+            <div class="field"><label for="epName">Platform Name ${REQ}</label><input id="epName" required value="${esc(p.name)}" /></div>
+            <div class="field"><label for="epOrg">Organization ${REQ}</label><input id="epOrg" required value="${esc(p.organization)}" /></div>
+            <div class="field"><label for="epOwner">Integration Owner ${REQ}</label><input id="epOwner" required value="${esc(p.ownerName)}" /></div>
+            <div class="field"><label for="epWeb">Website URL (HTTPS) ${REQ}</label><input id="epWeb" required type="url" value="${esc(p.websiteUrl)}" /></div>
+            <div class="field"><label for="epEmail">Support Email ${REQ}</label><input id="epEmail" required type="email" value="${esc(p.supportEmail)}" /></div>
+            <div class="field"><label for="epPhone">Support Phone ${REQ}</label><input id="epPhone" required type="tel" value="${esc(p.supportPhone)}" /></div>
+            <div class="field"><label for="epSched">Sync Schedule (minutes) ${REQ}</label><input id="epSched" required type="number" min="1" max="1440" value="${p.syncScheduleMinutes}" /></div>
             <div class="field">
-              <label>Authorization Status</label>
+              <label for="epAuthStatus">Authorization Status ${REQ}</label>
               <select id="epAuthStatus">
                 ${['AUTHORIZED', 'SANDBOX_DEMO', 'PENDING_AUTHORIZATION', 'REVOKED']
                   .map((s) => `<option value="${s}" ${p.authorizationStatus === s ? 'selected' : ''}>${s}</option>`)
@@ -509,29 +852,55 @@
               </select>
             </div>
           </div>
-          <div class="field"><label>Description</label><textarea id="epDesc" rows="2">${esc(p.description)}</textarea></div>
+          <div class="field"><label for="epDesc">Description ${REQ}</label><textarea id="epDesc" rows="2">${esc(p.description)}</textarea></div>
           <button class="btn" id="saveEditBtn">Save Platform Details</button>
         </div>
       `;
       document.getElementById('saveEditBtn').onclick = async () => {
+        clearFormErrors(el);
+        const name = document.getElementById('epName').value.trim();
+        const organization = document.getElementById('epOrg').value.trim();
+        const ownerName = document.getElementById('epOwner').value.trim();
+        const websiteUrl = document.getElementById('epWeb').value.trim();
+        const supportEmail = document.getElementById('epEmail').value.trim();
+        const supportPhone = document.getElementById('epPhone').value.trim();
+        const syncScheduleMinutes = Number(document.getElementById('epSched').value);
+        const description = document.getElementById('epDesc').value.trim();
+        const issues = [];
+        if (name.length < 2) issues.push({ path: 'epName', message: 'Platform Name must be at least 2 characters.' });
+        if (organization.length < 2) issues.push({ path: 'epOrg', message: 'Organization must be at least 2 characters.' });
+        if (ownerName.length < 2) issues.push({ path: 'epOwner', message: 'Integration Owner must be at least 2 characters.' });
+        if (!/^https:\/\/[^\s/$.?#].[^\s]*$/i.test(websiteUrl)) issues.push({ path: 'epWeb', message: 'Website URL must start with https://.' });
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(supportEmail)) issues.push({ path: 'epEmail', message: 'Enter a valid Support Email.' });
+        if (supportPhone.length < 6) issues.push({ path: 'epPhone', message: 'Support Phone must be at least 6 characters.' });
+        if (!Number.isFinite(syncScheduleMinutes) || syncScheduleMinutes < 1 || syncScheduleMinutes > 1440) {
+          issues.push({ path: 'epSched', message: 'Sync Schedule must be between 1 and 1440 minutes.' });
+        }
+        if (description.length < 5) issues.push({ path: 'epDesc', message: 'Description must be at least 5 characters.' });
+        if (issues.length) {
+          renderValidationSummary('epFormErrors', issues);
+          issues.forEach((i) => setInlineFieldError(i.path, i.message));
+          return;
+        }
         try {
           await api(`/admin/integrations/platforms/${p.id}`, {
             method: 'PATCH',
             body: {
-              name: document.getElementById('epName').value,
-              organization: document.getElementById('epOrg').value,
-              ownerName: document.getElementById('epOwner').value,
-              websiteUrl: document.getElementById('epWeb').value,
-              supportEmail: document.getElementById('epEmail').value,
-              supportPhone: document.getElementById('epPhone').value,
-              syncScheduleMinutes: Number(document.getElementById('epSched').value || 15),
+              name,
+              organization,
+              ownerName,
+              websiteUrl,
+              supportEmail,
+              supportPhone,
+              syncScheduleMinutes,
               authorizationStatus: document.getElementById('epAuthStatus').value,
-              description: document.getElementById('epDesc').value,
+              description,
             },
           });
           toast('Platform updated');
           ctx.reload();
         } catch (e) {
+          renderValidationSummary('epFormErrors', [{ message: e.message }], e.requestId);
           toast(e.message);
         }
       };
@@ -674,12 +1043,16 @@
         </div>
 
         <div class="card card-pad">
-          <h3 style="margin-top:0">Add / Rotate Encrypted Credential</h3>
+          <div class="pi-form-header">
+            <h3 style="margin:0">Add / Rotate Encrypted Credential</h3>
+            <div class="muted" style="font-size:12px;font-weight:700">${REQ} Required fields</div>
+          </div>
+          <div id="crFormErrors" class="form-error-summary hidden" role="alert"></div>
           <div class="pi-form-grid">
-            <div class="field"><label>Label</label><input id="crLabel" value="Rotated Production Key" /></div>
-            <div class="field"><label>Client ID</label><input id="crClient" placeholder="cli_..." /></div>
-            <div class="field"><label>New API Key</label><input id="crKey" type="password" placeholder="Encrypted immediately on server" /></div>
-            <div class="field"><label>New Client Secret</label><input id="crSec" type="password" placeholder="Optional OAuth secret" /></div>
+            <div class="field"><label for="crLabel">Label ${REQ}</label><input id="crLabel" required value="Rotated Production Key" /></div>
+            <div class="field"><label for="crClient">Client ID</label><input id="crClient" placeholder="cli_..." /></div>
+            <div class="field"><label for="crKey">New API Key ${REQ}</label><input id="crKey" type="password" placeholder="Encrypted immediately on server" /></div>
+            <div class="field"><label for="crSec">New Client Secret</label><input id="crSec" type="password" placeholder="Optional OAuth secret" /></div>
           </div>
           <button class="btn" id="addCredBtn">Encrypt &amp; Store Credential</button>
         </div>
@@ -696,19 +1069,33 @@
         };
       });
       document.getElementById('addCredBtn').onclick = async () => {
+        clearFormErrors(el);
+        const label = document.getElementById('crLabel').value.trim();
+        const clientId = document.getElementById('crClient').value.trim();
+        const apiKey = document.getElementById('crKey').value.trim();
+        const clientSecret = document.getElementById('crSec').value.trim();
+        const issues = [];
+        if (label.length < 2) issues.push({ path: 'crLabel', message: 'Credential Label is required (at least 2 characters).' });
+        if (!apiKey && !clientSecret) issues.push({ path: 'crKey', message: 'Enter either a New API Key or a Client Secret to store.' });
+        if (issues.length) {
+          renderValidationSummary('crFormErrors', issues);
+          issues.forEach((i) => setInlineFieldError(i.path, i.message));
+          return;
+        }
         try {
           await api(`/admin/integrations/platforms/${ctx.selectedPlatformId}/credentials`, {
             method: 'POST',
             body: {
-              label: document.getElementById('crLabel').value,
-              clientId: document.getElementById('crClient').value || undefined,
-              apiKey: document.getElementById('crKey').value || undefined,
-              clientSecret: document.getElementById('crSec').value || undefined,
+              label,
+              clientId: clientId || undefined,
+              apiKey: apiKey || undefined,
+              clientSecret: clientSecret || undefined,
             },
           });
           toast('Credential encrypted & stored in vault');
           ctx.reload();
         } catch (e) {
+          renderValidationSummary('crFormErrors', [{ message: e.message }], e.requestId);
           toast(e.message);
         }
       };
@@ -721,40 +1108,66 @@
       const ep = cfg?.endpoints || {};
       el.innerHTML = `
         <div class="card card-pad">
-          <h3 style="margin-top:0">API Endpoint Configuration — ${esc(detail.platform.name)}</h3>
-          <p class="muted">SSRF Protection active: localhost, private RFC1918 IPs, and non-HTTPS endpoints are rejected by the server.</p>
+          <div class="pi-form-header">
+            <div>
+              <h3 style="margin:0">API Endpoint Configuration — ${esc(detail.platform.name)}</h3>
+              <p class="muted" style="margin:4px 0 0">SSRF Protection active: localhost, private RFC1918 IPs, and non-HTTPS endpoints are rejected by the server.</p>
+            </div>
+            <div class="muted" style="font-size:12px;font-weight:700">${REQ} Required fields</div>
+          </div>
+          <div id="epCfgErrors" class="form-error-summary hidden" role="alert"></div>
           <div class="pi-form-grid">
-            <div class="field"><label>Base URL (HTTPS)</label><input id="epBase" value="${esc(cfg?.baseUrl || '')}" /></div>
-            <div class="field"><label>API Version</label><input id="epVer" value="${esc(cfg?.apiVersion || 'v1')}" /></div>
-            <div class="field"><label>Health Path</label><input id="epHealth" value="${esc(ep.health || '/health')}" /></div>
-            <div class="field"><label>Restaurants Path</label><input id="epRest" value="${esc(ep.restaurants || '/restaurants')}" /></div>
-            <div class="field"><label>Menus Path</label><input id="epMenus" value="${esc(ep.menus || '/menus')}" /></div>
-            <div class="field"><label>Prices Path</label><input id="epPrices" value="${esc(ep.prices || '/prices')}" /></div>
-            <div class="field"><label>Quote Path</label><input id="epQuote" value="${esc(ep.quote || '/quotes')}" /></div>
-            <div class="field"><label>Orders Path</label><input id="epOrders" value="${esc(ep.orders || '/orders')}" /></div>
+            <div class="field"><label for="epBase">Base URL (HTTPS) ${REQ}</label><input id="epBase" required type="url" value="${esc(cfg?.baseUrl || '')}" placeholder="https://api.partner.com/v1" /></div>
+            <div class="field"><label for="epVer">API Version ${REQ}</label><input id="epVer" required value="${esc(cfg?.apiVersion || 'v1')}" /></div>
+            <div class="field"><label for="epHealth">Health Path ${REQ}</label><input id="epHealth" required value="${esc(ep.health || '/health')}" /></div>
+            <div class="field"><label for="epRest">Restaurants Path ${REQ}</label><input id="epRest" required value="${esc(ep.restaurants || '/restaurants')}" /></div>
+            <div class="field"><label for="epMenus">Menus Path ${REQ}</label><input id="epMenus" required value="${esc(ep.menus || '/menus/items')}" /></div>
+            <div class="field"><label for="epPrices">Prices Path</label><input id="epPrices" value="${esc(ep.prices || '/menus/prices')}" /></div>
+            <div class="field"><label for="epQuote">Quote Path</label><input id="epQuote" value="${esc(ep.quote || '/quotes')}" /></div>
+            <div class="field"><label for="epOrders">Orders Path ${REQ}</label><input id="epOrders" required value="${esc(ep.orders || '/orders')}" /></div>
           </div>
           <button class="btn" id="saveEpBtn">Save Endpoint Paths</button>
         </div>
       `;
       document.getElementById('saveEpBtn').onclick = async () => {
+        clearFormErrors(el);
+        const baseUrl = document.getElementById('epBase').value.trim();
+        const apiVersion = document.getElementById('epVer').value.trim();
+        const health = document.getElementById('epHealth').value.trim();
+        const restaurants = document.getElementById('epRest').value.trim();
+        const menus = document.getElementById('epMenus').value.trim();
+        const orders = document.getElementById('epOrders').value.trim();
+        const issues = [];
+        if (!/^https:\/\/[^\s/$.?#].[^\s]*$/i.test(baseUrl)) issues.push({ path: 'epBase', message: 'Base URL must be a valid public URL starting with https://.' });
+        if (!apiVersion) issues.push({ path: 'epVer', message: 'API Version is required (e.g. v1).' });
+        if (!health.startsWith('/')) issues.push({ path: 'epHealth', message: 'Health Path must start with / (e.g. /health).' });
+        if (!restaurants.startsWith('/')) issues.push({ path: 'epRest', message: 'Restaurants Path must start with / (e.g. /restaurants).' });
+        if (!menus.startsWith('/')) issues.push({ path: 'epMenus', message: 'Menus Path must start with / (e.g. /menus/items).' });
+        if (!orders.startsWith('/')) issues.push({ path: 'epOrders', message: 'Orders Path must start with / (e.g. /orders).' });
+        if (issues.length) {
+          renderValidationSummary('epCfgErrors', issues);
+          issues.forEach((i) => setInlineFieldError(i.path, i.message));
+          return;
+        }
         try {
           await api(`/admin/integrations/platforms/${detail.platform.id}/api-config`, {
             method: 'PATCH',
             body: {
-              baseUrl: document.getElementById('epBase').value,
-              apiVersion: document.getElementById('epVer').value,
+              baseUrl,
+              apiVersion,
               endpoints: {
-                health: document.getElementById('epHealth').value,
-                restaurants: document.getElementById('epRest').value,
-                menus: document.getElementById('epMenus').value,
-                prices: document.getElementById('epPrices').value,
-                quote: document.getElementById('epQuote').value,
-                orders: document.getElementById('epOrders').value,
+                health,
+                restaurants,
+                menus,
+                prices: document.getElementById('epPrices').value.trim(),
+                quote: document.getElementById('epQuote').value.trim(),
+                orders,
               },
             },
           });
           toast('API endpoints saved');
         } catch (e) {
+          renderValidationSummary('epCfgErrors', [{ message: e.message }], e.requestId);
           toast(e.message);
         }
       };
@@ -766,12 +1179,16 @@
       const wh = detail.webhook;
       el.innerHTML = `
         <div class="card card-pad">
-          <h3 style="margin-top:0">Webhook Configuration — ${esc(detail.platform.name)}</h3>
+          <div class="pi-form-header">
+            <h3 style="margin:0">Webhook Configuration — ${esc(detail.platform.name)}</h3>
+            <div class="muted" style="font-size:12px;font-weight:700">${REQ} Required fields</div>
+          </div>
+          <div id="whFormErrors" class="form-error-summary hidden" role="alert"></div>
           <div class="pi-form-grid">
-            <div class="field"><label>Inbound / Callback Webhook URL (HTTPS)</label><input id="whUrl" value="${esc(wh?.webhookUrl || '')}" /></div>
+            <div class="field"><label for="whUrl">Inbound / Callback Webhook URL (HTTPS) ${REQ}</label><input id="whUrl" required type="url" value="${esc(wh?.webhookUrl || '')}" placeholder="https://api.rasviyo.in/api/v1/webhooks/..." /></div>
             <div class="field"><label>Current Masked Signing Secret</label><input disabled value="${esc(wh?.maskedSecret || 'Not set')}" /></div>
-            <div class="field"><label>Rotate Signing Secret (min 8 chars)</label><input id="whSec" type="password" placeholder="Leave blank to keep current" /></div>
-            <div class="field"><label>Subscribed Events (comma separated)</label><input id="whEvents" value="${esc((wh?.subscribedEvents || []).join(', '))}" /></div>
+            <div class="field"><label for="whSec">Rotate Signing Secret (min 8 chars)</label><input id="whSec" type="password" placeholder="Leave blank to keep current" /></div>
+            <div class="field"><label for="whEvents">Subscribed Events (comma separated) ${REQ}</label><input id="whEvents" required value="${esc((wh?.subscribedEvents || []).join(', '))}" placeholder="order.created, order.updated, menu.updated" /></div>
           </div>
           <label class="pi-check" style="margin-bottom:14px"><input type="checkbox" id="whVerify" ${wh?.verifySignature ? 'checked' : ''} /> Require HMAC-SHA256 Signature Verification (<code>x-platform-signature</code>)</label>
           <p class="muted" style="font-size:12px">Last received: ${wh?.lastReceivedAt ? new Date(wh.lastReceivedAt).toLocaleString() : 'Never'} · Verified: ${wh?.lastVerifiedOk ? 'Yes' : '—'}</p>
@@ -779,19 +1196,33 @@
         </div>
       `;
       document.getElementById('saveWhBtn').onclick = async () => {
+        clearFormErrors(el);
+        const webhookUrl = document.getElementById('whUrl').value.trim();
+        const signingSecret = document.getElementById('whSec').value.trim();
+        const subscribedEvents = document.getElementById('whEvents').value.split(',').map((s) => s.trim()).filter(Boolean);
+        const issues = [];
+        if (!/^https:\/\/[^\s/$.?#].[^\s]*$/i.test(webhookUrl)) issues.push({ path: 'whUrl', message: 'Webhook URL must be a valid HTTPS URL.' });
+        if (signingSecret && signingSecret.length < 8) issues.push({ path: 'whSec', message: 'Signing Secret must be at least 8 characters.' });
+        if (!subscribedEvents.length) issues.push({ path: 'whEvents', message: 'Enter at least one subscribed webhook event.' });
+        if (issues.length) {
+          renderValidationSummary('whFormErrors', issues);
+          issues.forEach((i) => setInlineFieldError(i.path, i.message));
+          return;
+        }
         try {
           await api(`/admin/integrations/platforms/${detail.platform.id}/webhook`, {
             method: 'PATCH',
             body: {
-              webhookUrl: document.getElementById('whUrl').value,
-              signingSecret: document.getElementById('whSec').value || undefined,
+              webhookUrl,
+              signingSecret: signingSecret || undefined,
               verifySignature: document.getElementById('whVerify').checked,
-              subscribedEvents: document.getElementById('whEvents').value.split(',').map((s) => s.trim()).filter(Boolean),
+              subscribedEvents,
             },
           });
           toast('Webhook updated');
           ctx.reload();
         } catch (e) {
+          renderValidationSummary('whFormErrors', [{ message: e.message }], e.requestId);
           toast(e.message);
         }
       };

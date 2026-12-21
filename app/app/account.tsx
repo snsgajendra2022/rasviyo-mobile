@@ -54,9 +54,11 @@ export default function AccountScreen() {
             <Text style={s.name}>{user?.name ?? t(locale, 'guestUser')}</Text>
             <Text style={s.muted}>{user?.phoneE164 ?? t(locale, 'browseFreelyOtp')}</Text>
           </View>
-          <Pressable style={s.signInBtn} onPress={() => router.push('/login')}>
-            <Text style={s.signInTxt}>{t(locale, 'otpLogin')}</Text>
-          </Pressable>
+          {!user && (
+            <Pressable style={s.signInBtn} onPress={() => router.push('/login')}>
+              <Text style={s.signInTxt}>{t(locale, 'otpLogin')}</Text>
+            </Pressable>
+          )}
         </View>
 
         {/* Customer Settings */}

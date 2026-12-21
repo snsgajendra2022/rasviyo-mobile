@@ -610,8 +610,14 @@
 
     // SCREEN 35: PLATFORM DETAILS AND CONFIGURATION OVERVIEW
     async 'platform-overview'(el, ctx) {
-      const d = await api(`/admin/integrations/platforms/${ctx.selectedPlatformId}`);
+      const [d, cat] = await Promise.all([
+        api(`/admin/integrations/platforms/${ctx.selectedPlatformId}`),
+        api('/admin/master/catalog'),
+      ]);
       const p = d.platform;
+      const platformOffers = (cat.offers || []).filter((o) => o.platformId === p.id);
+      const itemMap = new Map((cat.foodItems || []).map((fi) => [fi.id, fi]));
+
       el.innerHTML = `
         <div class="card card-pad" style="margin-bottom:14px">
           <div class="row">
@@ -619,7 +625,10 @@
               <h3 style="margin:0">${esc(p.name)} (${esc(p.code)})</h3>
               <p class="muted" style="margin:4px 0">${esc(p.organization)} · Owner: ${esc(p.ownerName)} · ${esc(p.supportEmail)}</p>
             </div>
-            <div>${statusBadge(p.status)} ${formatModeBadge(p.isSandbox)}</div>
+            <div style="display:flex;gap:8px;align-items:center">
+              ${statusBadge(p.status)} ${formatModeBadge(p.isSandbox)}
+              <button class="btn sm" id="ovSyncNow">Sync All Products</button>
+            </div>
           </div>
           <p style="margin:10px 0">${esc(p.description)}</p>
           <div class="chips">
@@ -627,7 +636,62 @@
             <span class="badge neutral">Adapter: ${esc(d.adapterManifest.adapterKey)}</span>
             <span class="badge neutral">Delivery Owner: ${esc(d.adapterManifest.defaultDeliveryOwner)}</span>
             <span class="badge neutral">Live GPS: ${d.adapterManifest.providesLiveGps ? 'Yes' : 'No (Honest Status Only)'}</span>
+            <span class="badge success">${platformOffers.length} Synced Products</span>
           </div>
+        </div>
+
+        <div class="card card-pad" style="margin-bottom:14px">
+          <div class="row" style="margin-bottom:12px">
+            <div>
+              <h4 style="margin:0">Synced Products &amp; Live Menu Catalog (${platformOffers.length})</h4>
+              <p class="muted" style="margin:2px 0 0">Products automatically synchronized from ${esc(p.name)} into Rasviyo.</p>
+            </div>
+          </div>
+          ${
+            platformOffers.length
+              ? `<div class="pi-table-wrap">
+                  <table class="pi-table">
+                    <thead>
+                      <tr>
+                        <th>Product</th>
+                        <th>Diet</th>
+                        <th>Base Price</th>
+                        <th>Live Price</th>
+                        <th>Delivery</th>
+                        <th>ETA</th>
+                        <th>Status</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      ${platformOffers
+                        .map((o) => {
+                          const item = itemMap.get(o.foodItemId);
+                          const img = item?.image || '';
+                          return `
+                            <tr>
+                              <td>
+                                <div style="display:flex;align-items:center;gap:10px">
+                                  ${img ? `<img src="${esc(img)}" alt="" style="width:42px;height:42px;border-radius:8px;object-fit:cover;flex-shrink:0" />` : ''}
+                                  <div>
+                                    <strong>${esc(item?.name || o.externalFoodItemId)}</strong>
+                                    <div class="muted" style="font-size:11.5px">${esc(item?.description || o.externalFoodItemId)}</div>
+                                  </div>
+                                </div>
+                              </td>
+                              <td><span class="badge ${item?.dietLabel === 'VEG' ? 'success' : 'danger'}">${esc(item?.dietLabel || 'VEG')}</span></td>
+                              <td><span class="muted" style="text-decoration:line-through">${money(o.basePriceMinor)}</span></td>
+                              <td><strong>${money(o.discountedPriceMinor)}</strong>${o.applicableOfferText ? `<div class="muted" style="font-size:11px;color:#059669">${esc(o.applicableOfferText)}</div>` : ''}</td>
+                              <td>${money(o.deliveryChargeMinor)}</td>
+                              <td>${o.estimatedDeliveryMinutes || 25} min</td>
+                              <td><span class="badge ${o.available ? 'success' : 'danger'}">${o.available ? 'Live &amp; Available' : 'Out of Stock'}</span></td>
+                            </tr>`;
+                        })
+                        .join('')}
+                    </tbody>
+                  </table>
+                </div>`
+              : `<p class="muted" style="margin:0">No products synced yet. Click <strong>Sync All Products</strong> above to import the full catalog.</p>`
+          }
         </div>
 
         <div class="grid">
@@ -646,6 +710,26 @@
           </div>
         </div>
       `;
+
+      const syncBtn = el.querySelector('#ovSyncNow');
+      if (syncBtn) {
+        syncBtn.onclick = async () => {
+          syncBtn.disabled = true;
+          syncBtn.textContent = 'Syncing Products...';
+          try {
+            const job = await api('/admin/integrations/sync/trigger', {
+              method: 'POST',
+              body: { platformId: p.id, syncType: 'FULL' },
+            });
+            toast(`Synced ${p.name}: ${job.summary || 'Completed'}`);
+            ctx.reload();
+          } catch (e) {
+            toast(e.message || 'Sync failed');
+            syncBtn.disabled = false;
+            syncBtn.textContent = 'Sync All Products';
+          }
+        };
+      }
     },
   });
 })();

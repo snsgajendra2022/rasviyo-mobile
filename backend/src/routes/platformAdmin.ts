@@ -6,6 +6,7 @@ import {
   getAdapter,
   listAdapterManifests,
   normalizeExternalStatus,
+  PartnerApiError,
   UnsupportedCapabilityError,
   type AdapterOperation,
 } from '../domain/adapters.js';
@@ -692,6 +693,14 @@ platformAdminRouter.post(
           adapterKey: err.adapterKey,
           operation: err.operation,
           supportedOperations: adapter.manifest.supportedOperations,
+        });
+      }
+      if (err instanceof PartnerApiError) {
+        p.totalApiRequests += 1;
+        p.failedApiRequests += 1;
+        return fail(req, res, err.status, err.code, err.message, err.status >= 500 || err.status === 429, {
+          httpStatus: err.httpStatus,
+          endpoint: err.endpoint,
         });
       }
       p.totalApiRequests += 1;

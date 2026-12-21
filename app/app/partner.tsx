@@ -127,14 +127,19 @@ export default function PartnerPortalScreen() {
       </View>
 
       {/* Outlet Switcher */}
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.outletBar}>
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        style={s.outletScroll}
+        contentContainerStyle={s.outletBar}
+      >
         {outlets.map((o) => (
           <Pressable
             key={o.id}
             style={[s.chip, selectedOutletId === o.id && s.chipActive]}
             onPress={() => setSelectedOutletId(o.id)}
           >
-            <Text style={[s.chipTxt, selectedOutletId === o.id && { color: '#fff' }]}>{o.name}</Text>
+            <Text numberOfLines={1} style={[s.chipTxt, selectedOutletId === o.id && { color: '#fff' }]}>{o.name}</Text>
           </Pressable>
         ))}
       </ScrollView>
@@ -298,21 +303,27 @@ const s = StyleSheet.create({
   back: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
   title: { fontSize: 22, fontWeight: '800', color: colors.ink },
   sub: { fontSize: 12, color: colors.inkSecondary, marginTop: 3 },
-  outletBar: { paddingHorizontal: 16, gap: 8, paddingBottom: 10 },
+  outletScroll: { flexGrow: 0, flexShrink: 0, marginBottom: 10 },
+  outletBar: { paddingHorizontal: 16, gap: 8, alignItems: 'center' },
   chip: {
+    height: 36,
     paddingHorizontal: 14,
-    paddingVertical: 8,
     borderRadius: radius.pill,
     backgroundColor: colors.surface,
     borderWidth: 1,
     borderColor: colors.line,
+    alignItems: 'center',
+    justifyContent: 'center',
+    alignSelf: 'center',
   },
   chipActive: { backgroundColor: colors.primary, borderColor: colors.primary },
   chipTxt: { fontSize: 12, fontWeight: '700', color: colors.inkSecondary },
   tabs: { flexDirection: 'row', gap: 8, paddingHorizontal: 16, marginBottom: 8 },
   tab: {
     flex: 1,
-    paddingVertical: 9,
+    minWidth: 0,
+    paddingHorizontal: 4,
+    paddingVertical: 10,
     borderRadius: radius.sm,
     backgroundColor: colors.surface,
     borderWidth: 1,
@@ -320,7 +331,7 @@ const s = StyleSheet.create({
     alignItems: 'center',
   },
   tabActive: { backgroundColor: colors.primary, borderColor: colors.primary },
-  tabTxt: { fontSize: 12, fontWeight: '700', color: colors.inkSecondary },
+  tabTxt: { fontSize: 11, fontWeight: '700', color: colors.inkSecondary, textAlign: 'center' },
   body: { padding: 16, gap: 12, paddingBottom: 40 },
   card: {
     backgroundColor: colors.surface,

@@ -296,6 +296,75 @@ export async function runPlatformSync(params: {
           };
           platformDb.restaurantMappings.set(mapping.id, mapping);
           job.recordsCreated += 1;
+        } else {
+          // Auto-create new universal restaurant master + branch + approved mapping for newly synced partner restaurants
+          const syncedAt = new Date().toISOString();
+          const matchedCity =
+            Array.from(platformDb.cities.values()).find(
+              (c) => c.name.toLowerCase() === incoming.cityName.toLowerCase()
+            ) ?? Array.from(platformDb.cities.values())[0];
+          const matchedDistrict = matchedCity ? platformDb.districts.get(matchedCity.districtId) : undefined;
+          const matchedLocality = Array.from(platformDb.localities.values()).find(
+            (l) => matchedCity && l.cityId === matchedCity.id
+          );
+          const matchedZone = Array.from(platformDb.deliveryZones.values()).find(
+            (z) => matchedCity && z.cityId === matchedCity.id
+          );
+
+          const masterId = `rm_${crypto.randomBytes(4).toString('hex')}`;
+          const branchId = `rb_${crypto.randomBytes(4).toString('hex')}`;
+          platformDb.restaurantMasters.set(masterId, {
+            id: masterId,
+            tenantId: 'ten_rasviyo',
+            brandId: `br_${platform.code.toLowerCase()}`,
+            name: incoming.name,
+            logo: incoming.logo,
+            coverImage: incoming.coverImage,
+            description: `${incoming.name} — synced live via ${platform.name}.`,
+            cuisines: incoming.cuisines,
+            verifiedBusinessId: incoming.verifiedBusinessId || `FSSAI-${crypto.randomInt(10000000000000, 99999999999999)}`,
+            verificationStatus: 'VERIFIED',
+            pureVeg: incoming.pureVeg,
+            rating: incoming.rating,
+            ratingCount: 120,
+            createdAt: syncedAt,
+            updatedAt: syncedAt,
+          });
+          platformDb.restaurantBranches.set(branchId, {
+            id: branchId,
+            tenantId: 'ten_rasviyo',
+            restaurantMasterId: masterId,
+            branchName: incoming.branchName,
+            countryId: matchedCity?.countryId ?? 'country_in',
+            stateId: matchedCity?.stateId ?? 'state_mp',
+            districtId: matchedDistrict?.id ?? matchedCity?.districtId ?? 'dist_gwalior',
+            cityId: matchedCity?.id ?? 'city_gwalior',
+            localityId: matchedLocality?.id ?? 'loc_gwl_cc',
+            pinCode: incoming.pinCode || '474011',
+            deliveryZoneId: matchedZone?.id ?? 'dz_gwl_central',
+            address: incoming.address,
+            lat: incoming.lat,
+            lng: incoming.lng,
+            hoursLabel: incoming.hoursLabel,
+            isOpen: true,
+            sponsored: false,
+            menuVersion: 1,
+            lastSyncedAt: syncedAt,
+          });
+          const mapping: PlatformRestaurantMapping = {
+            id: `prm_${crypto.randomBytes(4).toString('hex')}`,
+            platformId: platform.id,
+            restaurantMasterId: masterId,
+            branchId,
+            externalRestaurantId: incoming.externalRestaurantId,
+            externalBranchId: incoming.externalBranchId,
+            matchConfidence: 100,
+            matchSignals: ['NEW_PARTNER_RESTAURANT_SYNC'],
+            status: 'APPROVED',
+            lastSyncedAt: syncedAt,
+          };
+          platformDb.restaurantMappings.set(mapping.id, mapping);
+          job.recordsCreated += 1;
         }
       }
       job.progressPercent = 50;
@@ -350,8 +419,98 @@ export async function runPlatformSync(params: {
           existingOffer.basePriceMinor = item.basePriceMinor;
           existingOffer.discountedPriceMinor = item.discountedPriceMinor;
           existingOffer.available = item.available;
+          existingOffer.applicableOfferText = item.offerText;
           existingOffer.lastSyncedAt = new Date().toISOString();
           job.recordsUpdated += 1;
+        } else {
+          // Create new UniversalFoodItem + PlatformFoodOffer for newly synced partner products
+          const syncedAt = new Date().toISOString();
+          const restMap = Array.from(platformDb.restaurantMappings.values()).find(
+            (m) => m.platformId === platform.id && m.externalRestaurantId === item.externalRestaurantId
+          );
+          // Never attach a product to a guessed restaurant: its parent restaurant must be mapped in this sync.
+          if (!restMap) {
+            job.recordsFailed += 1;
+            platformDb.errors.set(`ierr_${crypto.randomBytes(4).toString('hex')}`, {
+              id: `ierr_${crypto.randomBytes(4).toString('hex')}`,
+              platformId: platform.id,
+              jobId: job.id,
+              entityType: 'MENU',
+              entityRef: item.externalFoodItemId,
+              errorCode: 'PARENT_RESTAURANT_NOT_MAPPED',
+              message: `Item '${item.name}' references restaurant '${item.externalRestaurantId}', which was not returned by the partner restaurant feed.`,
+              retryable: true,
+              retryCount: 0,
+              maxRetries: 3,
+              status: 'OPEN',
+              createdAt: syncedAt,
+              lastAttemptAt: syncedAt,
+            });
+            continue;
+          }
+          const restaurantMasterId = restMap.restaurantMasterId;
+          const branchId = restMap.branchId;
+          const masterRest = platformDb.restaurantMasters.get(restaurantMasterId);
+
+          const suggestion = suggestMasterCategory(item.externalCategoryName);
+          const defaultCat = Array.from(platformDb.menuCategories.values())[0];
+          const masterCategoryId = suggestion.suggestedId ?? defaultCat?.id ?? 'mcat_main_course';
+
+          let foodItem = Array.from(platformDb.foodItems.values()).find(
+            (fi) =>
+              fi.restaurantMasterId === restaurantMasterId &&
+              normalizeName(fi.name) === normalizeName(item.name)
+          );
+          if (!foodItem) {
+            const foodItemId = `ufi_${crypto.randomBytes(4).toString('hex')}`;
+            foodItem = {
+              id: foodItemId,
+              tenantId: 'ten_rasviyo',
+              restaurantMasterId,
+              branchId,
+              name: item.name,
+              description: item.description,
+              image: item.image,
+              cuisine: masterRest?.cuisines?.[0] ?? item.externalCategoryName,
+              masterCategoryId,
+              subcategory: item.externalCategoryName,
+              dietLabel: item.dietLabel,
+              allergens: [],
+              prepTimeMinutes: item.prepTimeMinutes,
+              variants: [],
+              addons: [],
+              createdAt: syncedAt,
+              updatedAt: syncedAt,
+            };
+            platformDb.foodItems.set(foodItemId, foodItem);
+          }
+
+          const offerId = `pfo_${crypto.randomBytes(4).toString('hex')}`;
+          platformDb.foodOffers.set(offerId, {
+            id: offerId,
+            platformId: platform.id,
+            platformName: platform.name,
+            platformCode: platform.code,
+            isSandbox: platform.isSandbox,
+            orderingModel: platform.orderingModels[0] ?? 'INTEGRATED_EXTERNAL',
+            foodItemId: foodItem.id,
+            restaurantMasterId,
+            branchId,
+            externalFoodItemId: item.externalFoodItemId,
+            available: item.available,
+            basePriceMinor: item.basePriceMinor,
+            discountedPriceMinor: item.discountedPriceMinor,
+            packagingChargeMinor: item.packagingChargeMinor,
+            deliveryChargeMinor: item.deliveryChargeMinor,
+            platformFeeMinor: item.platformFeeMinor,
+            taxBps: item.taxBps,
+            applicableOfferText: item.offerText,
+            estimatedDeliveryMinutes: item.estimatedDeliveryMinutes,
+            referralCheckoutUrl: item.referralCheckoutUrl,
+            sourceAttribution: `Synced via ${platform.name}`,
+            lastSyncedAt: syncedAt,
+          });
+          job.recordsCreated += 1;
         }
       }
     }

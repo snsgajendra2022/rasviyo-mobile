@@ -1,12 +1,17 @@
 import crypto from 'node:crypto';
+import { platformDb } from '../store/platformDb.js';
 import type {
   AvailableIntegrationTemplate,
   DeliveryOwner,
   NormalizedOrderStatus,
   OrderingModel,
+  PlatformApiConfig,
   PlatformCapabilityKey,
+  PlatformCredential,
   PlatformIntegration,
 } from '../types/platform.js';
+import { validateConnectorEndpoint } from './integrations.js';
+import { decryptSecret, encryptSecret } from './secrets.js';
 
 export type AdapterOperation =
   | 'authenticate'
@@ -45,6 +50,20 @@ export class UnsupportedCapabilityError extends Error {
         `Adapter '${adapterKey}' does not support operation '${operation}'. Check the platform capability manifest.`
     );
     this.name = 'UnsupportedCapabilityError';
+  }
+}
+
+export class PartnerApiError extends Error {
+  readonly status: number;
+  constructor(
+    public readonly code: string,
+    message: string,
+    public readonly httpStatus?: number,
+    public readonly endpoint?: string
+  ) {
+    super(message);
+    this.name = 'PartnerApiError';
+    this.status = httpStatus && httpStatus >= 400 && httpStatus < 600 ? httpStatus : 502;
   }
 }
 
@@ -120,7 +139,7 @@ export interface AdapterDeliveryStatusResult {
   estimatedDeliveryMinutes: number;
   riderName?: string;
   riderPhoneMasked?: string;
-  // Never fabricated: only populated when the source platform actually provides GPS coordinates
+  // Never fabricated: only populated when the source platform returns live GPS coordinates
   gpsLocation: { lat: number; lng: number; updatedAt: string } | null;
 }
 
@@ -144,6 +163,32 @@ export interface PlatformAdapter {
     params?: Record<string, unknown>
   ): Promise<Record<string, unknown>>;
 }
+
+interface EndpointProfile {
+  health: string;
+  locations: string;
+  restaurants: string;
+  menus: string;
+  prices: string;
+  availability: string;
+  serviceability: string;
+  validateCart: string;
+  quote: string;
+  orders: string;
+  tracking: string;
+  payments: string;
+  refunds: string;
+  settlements: string;
+  oauthToken: string;
+}
+
+interface CachedOAuthToken {
+  accessToken: string;
+  tokenType: string;
+  expiresAtMs: number;
+}
+
+const oauthTokenCache = new Map<string, CachedOAuthToken>();
 
 function assertSupported(manifest: AdapterCapabilityManifest, op: AdapterOperation) {
   if (!manifest.supportedOperations.includes(op)) {
@@ -181,78 +226,648 @@ export function normalizeExternalStatus(raw: string): NormalizedOrderStatus {
   return map[s] ?? 'ORDER_PLACED';
 }
 
-function makeSandboxAdapter(config: {
-  manifest: AdapterCapabilityManifest;
-  restaurants: AdapterRestaurantPayload[];
-  menuItems: AdapterMenuItemPayload[];
-  simulateFailure?: boolean;
-}): PlatformAdapter {
-  const { manifest, restaurants, menuItems } = config;
+// ==================== LIVE CREDENTIAL, URL & AUTH HELPERS ====================
+
+function getActiveCredential(platformId: string): PlatformCredential | undefined {
+  return Array.from(platformDb.credentials.values()).find(
+    (c) => c.platformId === platformId && c.status === 'ACTIVE'
+  );
+}
+
+function getApiConfig(platform: PlatformIntegration): PlatformApiConfig {
+  const cfg = platformDb.apiConfigs.get(platform.id);
+  if (!cfg || !cfg.baseUrl) {
+    throw new PartnerApiError(
+      'MISSING_API_CONFIG',
+      `Platform '${platform.name}' has no live API Base URL configured. Set it under API Configuration.`,
+      422
+    );
+  }
+  const ssrf = validateConnectorEndpoint(cfg.baseUrl);
+  if (!ssrf.ok) {
+    throw new PartnerApiError('SSRF_BLOCKED', ssrf.message, 422, cfg.baseUrl);
+  }
+  return cfg;
+}
+
+function safeDecrypt(ciphertext?: string): string | undefined {
+  if (!ciphertext) return undefined;
+  try {
+    return decryptSecret(ciphertext);
+  } catch {
+    throw new PartnerApiError(
+      'CREDENTIAL_DECRYPT_FAILED',
+      'Stored platform credential could not be decrypted. Rotate or re-save the credential in Credential Vault.',
+      422
+    );
+  }
+}
+
+function joinUrl(baseUrl: string, path: string, query?: Record<string, string | number | boolean | undefined>): string {
+  const trimmedBase = baseUrl.replace(/\/+$/, '');
+  const trimmedPath = path.startsWith('http://') || path.startsWith('https://')
+    ? path
+    : `${trimmedBase}/${path.replace(/^\/+/, '')}`;
+  const url = new URL(trimmedPath);
+  if (query) {
+    for (const [k, v] of Object.entries(query)) {
+      if (v !== undefined && v !== '') url.searchParams.set(k, String(v));
+    }
+  }
+  const ssrf = validateConnectorEndpoint(url.toString());
+  if (!ssrf.ok) {
+    throw new PartnerApiError('SSRF_BLOCKED', ssrf.message, 422, url.toString());
+  }
+  return url.toString();
+}
+
+async function fetchOAuth2Token(
+  platform: PlatformIntegration,
+  apiConfig: PlatformApiConfig,
+  cred: PlatformCredential,
+  profile: EndpointProfile,
+  forceRefresh = false
+): Promise<CachedOAuthToken> {
+  const cached = oauthTokenCache.get(platform.id);
+  if (!forceRefresh && cached && cached.expiresAtMs > Date.now() + 30_000) {
+    return cached;
+  }
+
+  const clientId = cred.clientId?.trim();
+  const clientSecret = safeDecrypt(cred.encryptedClientSecret) ?? safeDecrypt(cred.encryptedApiKey);
+  if (!clientId || !clientSecret) {
+    throw new PartnerApiError(
+      'MISSING_CREDENTIALS',
+      `OAuth2 credentials (Client ID and Client Secret) are required for '${platform.name}'. Add them in Credential Vault.`,
+      401
+    );
+  }
+
+  const tokenUrl = cred.oauthTokenUrl
+    ? joinUrl(apiConfig.baseUrl, cred.oauthTokenUrl)
+    : joinUrl(apiConfig.baseUrl, profile.oauthToken);
+
+  const form = new URLSearchParams({
+    grant_type: 'client_credentials',
+    client_id: clientId,
+    client_secret: clientSecret,
+  });
+  if (cred.oauthScope) form.set('scope', cred.oauthScope);
+
+  let resp: Response;
+  try {
+    resp = await fetch(tokenUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        Accept: 'application/json',
+        'User-Agent': 'Rasviyo-Partner-Engine/2.0',
+      },
+      body: form.toString(),
+      signal: AbortSignal.timeout(apiConfig.timeoutMs || 8000),
+    });
+  } catch (err) {
+    throw new PartnerApiError(
+      'OAUTH_NETWORK_ERROR',
+      `Failed to reach OAuth token endpoint for '${platform.name}': ${(err as Error).message}`,
+      502,
+      tokenUrl
+    );
+  }
+
+  const rawText = await resp.text();
+  let json: Record<string, unknown> = {};
+  try {
+    json = rawText ? (JSON.parse(rawText) as Record<string, unknown>) : {};
+  } catch {
+    // non-JSON response
+  }
+
+  if (!resp.ok || typeof json.access_token !== 'string' || !json.access_token) {
+    throw new PartnerApiError(
+      'OAUTH_AUTH_FAILED',
+      `OAuth2 token request for '${platform.name}' failed (HTTP ${resp.status}): ${String(
+        json.error_description || json.error || json.message || rawText.slice(0, 200)
+      )}`,
+      resp.status,
+      tokenUrl
+    );
+  }
+
+  const expiresIn = Math.max(60, Number(json.expires_in ?? 3600));
+  const token: CachedOAuthToken = {
+    accessToken: json.access_token,
+    tokenType: String(json.token_type ?? 'Bearer'),
+    expiresAtMs: Date.now() + expiresIn * 1000,
+  };
+
+  oauthTokenCache.set(platform.id, token);
+  cred.encryptedAccessToken = encryptSecret(token.accessToken);
+  cred.tokenExpiresAt = new Date(token.expiresAtMs).toISOString();
+  return token;
+}
+
+async function buildAuthHeaders(
+  platform: PlatformIntegration,
+  apiConfig: PlatformApiConfig,
+  profile: EndpointProfile,
+  method: string,
+  urlPath: string,
+  rawBody: string,
+  forceRefresh = false
+): Promise<Record<string, string>> {
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+    'User-Agent': 'Rasviyo-Partner-Engine/2.0',
+    'X-Rasviyo-Platform-Code': platform.code,
+    'X-API-Version': apiConfig.apiVersion || 'v1',
+  };
+  if (rawBody) headers['Content-Type'] = 'application/json';
+
+  const cred = getActiveCredential(platform.id);
+  const authMethod = cred?.authMethod ?? apiConfig.authMethod;
+
+  if (authMethod === 'OAUTH2_CLIENT_CREDENTIALS') {
+    if (!cred) {
+      throw new PartnerApiError(
+        'MISSING_CREDENTIALS',
+        `No active OAuth2 credential found for '${platform.name}'. Add credentials in Credential Vault.`,
+        401
+      );
+    }
+    const existingAccess = !forceRefresh ? safeDecrypt(cred.encryptedAccessToken) : undefined;
+    const expiryMs = cred.tokenExpiresAt ? Date.parse(cred.tokenExpiresAt) : 0;
+    if (existingAccess && expiryMs > Date.now() + 30_000) {
+      headers.Authorization = `Bearer ${existingAccess}`;
+      return headers;
+    }
+    const token = await fetchOAuth2Token(platform, apiConfig, cred, profile, forceRefresh);
+    headers.Authorization = `${token.tokenType} ${token.accessToken}`;
+    return headers;
+  }
+
+  if (authMethod === 'API_KEY') {
+    const apiKey = safeDecrypt(cred?.encryptedApiKey) ?? safeDecrypt(cred?.encryptedClientSecret);
+    if (!apiKey) {
+      throw new PartnerApiError(
+        'MISSING_CREDENTIALS',
+        `No active API Key configured for '${platform.name}'. Save a live API key in Credential Vault.`,
+        401
+      );
+    }
+    headers['X-API-Key'] = apiKey;
+    if (cred?.clientId) headers['X-Client-Id'] = cred.clientId;
+    return headers;
+  }
+
+  if (authMethod === 'BEARER_TOKEN') {
+    const bearer =
+      safeDecrypt(cred?.encryptedAccessToken) ??
+      safeDecrypt(cred?.encryptedApiKey) ??
+      safeDecrypt(cred?.encryptedClientSecret);
+    if (!bearer) {
+      throw new PartnerApiError(
+        'MISSING_CREDENTIALS',
+        `No active Bearer Token configured for '${platform.name}'. Save a live token in Credential Vault.`,
+        401
+      );
+    }
+    headers.Authorization = `Bearer ${bearer}`;
+    return headers;
+  }
+
+  if (authMethod === 'HMAC_SIGNED') {
+    const secret = safeDecrypt(cred?.encryptedClientSecret) ?? safeDecrypt(cred?.encryptedApiKey);
+    if (!secret) {
+      throw new PartnerApiError(
+        'MISSING_CREDENTIALS',
+        `No active HMAC signing secret configured for '${platform.name}'. Save it in Credential Vault.`,
+        401
+      );
+    }
+    const timestamp = new Date().toISOString();
+    const payload = `${timestamp}.${method.toUpperCase()}.${urlPath}.${rawBody}`;
+    const signature = crypto.createHmac('sha256', secret).update(payload).digest('hex');
+    headers['X-Timestamp'] = timestamp;
+    headers['X-Signature'] = signature;
+    if (cred?.clientId) headers['X-Client-Id'] = cred.clientId;
+    return headers;
+  }
+
+  return headers;
+}
+
+async function performLiveRequest<T = unknown>(params: {
+  platform: PlatformIntegration;
+  apiConfig: PlatformApiConfig;
+  profile: EndpointProfile;
+  method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+  path: string;
+  query?: Record<string, string | number | boolean | undefined>;
+  body?: Record<string, unknown>;
+}): Promise<{ data: T; httpStatus: number; latencyMs: number; url: string }> {
+  const { platform, apiConfig, profile, method, path, query, body } = params;
+  const url = joinUrl(apiConfig.baseUrl, path, query);
+  const parsedUrl = new URL(url);
+  const rawBody = body ? JSON.stringify(body) : '';
+  const maxAttempts = Math.max(1, Math.min(4, apiConfig.retryMaxAttempts || 2));
+  const backoffMs = Math.max(100, apiConfig.retryBackoffMs || 300);
+  const timeoutMs = Math.max(1000, apiConfig.timeoutMs || 8000);
+
+  let lastError: Error | null = null;
+  let retriedAuth = false;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    const started = Date.now();
+    const headers = await buildAuthHeaders(
+      platform,
+      apiConfig,
+      profile,
+      method,
+      parsedUrl.pathname + parsedUrl.search,
+      rawBody,
+      retriedAuth
+    );
+
+    try {
+      const resp = await fetch(url, {
+        method,
+        headers,
+        body: rawBody || undefined,
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      const latencyMs = Math.max(1, Date.now() - started);
+      const text = await resp.text();
+      let parsed: unknown = {};
+      if (text) {
+        try {
+          parsed = JSON.parse(text);
+        } catch {
+          parsed = { raw: text };
+        }
+      }
+
+      if (resp.status === 401 && !retriedAuth && apiConfig.authMethod === 'OAUTH2_CLIENT_CREDENTIALS') {
+        retriedAuth = true;
+        oauthTokenCache.delete(platform.id);
+        continue;
+      }
+
+      if ((resp.status === 429 || resp.status >= 500) && attempt < maxAttempts) {
+        await new Promise((r) => setTimeout(r, backoffMs * attempt));
+        continue;
+      }
+
+      if (!resp.ok) {
+        const errObj = (parsed && typeof parsed === 'object' ? parsed : {}) as Record<string, unknown>;
+        const rawDetail = String(
+          errObj.message || errObj.error_description || errObj.error || text.slice(0, 240) || resp.statusText
+        );
+        const cleanDetail = rawDetail.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 180) || resp.statusText;
+        const label = /\bapi$/i.test(platform.name.trim()) ? platform.name.trim() : `${platform.name.trim()} API`;
+        throw new PartnerApiError(
+          `PARTNER_HTTP_${resp.status}`,
+          `${label} returned HTTP ${resp.status} on ${method} ${parsedUrl.pathname}: ${cleanDetail}`,
+          resp.status,
+          url
+        );
+      }
+
+      return { data: parsed as T, httpStatus: resp.status, latencyMs, url };
+    } catch (err) {
+      if (err instanceof PartnerApiError) {
+        throw err;
+      }
+      lastError = err as Error;
+      if (attempt < maxAttempts) {
+        await new Promise((r) => setTimeout(r, backoffMs * attempt));
+        continue;
+      }
+      throw new PartnerApiError(
+        'PARTNER_NETWORK_ERROR',
+        `Live request to ${platform.name} (${url}) failed: ${lastError.message}`,
+        502,
+        url
+      );
+    }
+  }
+
+  throw new PartnerApiError(
+    'PARTNER_REQUEST_FAILED',
+    lastError?.message || `Live request to ${platform.name} failed.`,
+    502,
+    url
+  );
+}
+
+// ==================== DYNAMIC RESPONSE NORMALIZERS ====================
+
+function getNestedValue(obj: Record<string, unknown>, dotPath: string): unknown {
+  return dotPath.split('.').reduce<unknown>((acc, key) => {
+    if (acc && typeof acc === 'object' && key in (acc as Record<string, unknown>)) {
+      return (acc as Record<string, unknown>)[key];
+    }
+    return undefined;
+  }, obj);
+}
+
+function applyFieldMappings(
+  platformId: string,
+  entityType: 'RESTAURANT' | 'MENU_ITEM' | 'CATEGORY' | 'ORDER' | 'PRICE',
+  raw: Record<string, unknown>
+): Record<string, unknown> {
+  const mapped: Record<string, unknown> = { ...raw };
+  for (const rule of platformDb.fieldMappings.values()) {
+    if (rule.platformId !== platformId || rule.entityType !== entityType) continue;
+    const val = getNestedValue(raw, rule.sourceField);
+    if (val === undefined || val === null) continue;
+    switch (rule.transform) {
+      case 'MINOR_UNITS_X100':
+        mapped[rule.targetField] = Math.round(Number(val) * 100);
+        break;
+      case 'UPPERCASE':
+        mapped[rule.targetField] = String(val).toUpperCase();
+        break;
+      case 'DIET_ENUM':
+        mapped[rule.targetField] = normalizeDietLabel(val);
+        break;
+      case 'STATUS_ENUM':
+        mapped[rule.targetField] = normalizeExternalStatus(String(val));
+        break;
+      default:
+        mapped[rule.targetField] = val;
+        break;
+    }
+  }
+  return mapped;
+}
+
+function extractArray(payload: unknown, candidateKeys: string[]): Record<string, unknown>[] {
+  if (Array.isArray(payload)) {
+    return payload.filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object'));
+  }
+  if (!payload || typeof payload !== 'object') return [];
+  const obj = payload as Record<string, unknown>;
+  for (const key of candidateKeys) {
+    const val = getNestedValue(obj, key);
+    if (Array.isArray(val)) {
+      return val.filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object'));
+    }
+  }
+  return [];
+}
+
+function toMinorUnits(raw: unknown, fallback = 0): number {
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return fallback;
+  // If partner sends major currency (e.g. 249.50 or < 1000 with decimals), convert to paise; if integer minor units (>= 1000 or explicitly *Minor), keep integer
+  if (!Number.isInteger(n)) return Math.round(n * 100);
+  return n;
+}
+
+function toPriceMinor(record: Record<string, unknown>, minorKeys: string[], majorKeys: string[], fallback = 0): number {
+  for (const k of minorKeys) {
+    if (record[k] !== undefined && record[k] !== null) return Math.round(Number(record[k]));
+  }
+  for (const k of majorKeys) {
+    if (record[k] !== undefined && record[k] !== null) {
+      const n = Number(record[k]);
+      if (Number.isFinite(n)) return Math.round(n * 100);
+    }
+  }
+  return fallback;
+}
+
+function normalizeDietLabel(raw: unknown): 'VEG' | 'NON_VEG' | 'EGG' {
+  const s = String(raw ?? 'VEG').toUpperCase().replace(/[\s-]+/g, '_');
+  if (s.includes('NON') || s === 'MEAT' || s === 'CHICKEN') return 'NON_VEG';
+  if (s.includes('EGG')) return 'EGG';
+  return 'VEG';
+}
+
+function normalizeRestaurantsResponse(platformId: string, payload: unknown): AdapterRestaurantPayload[] {
+  const rows = extractArray(payload, [
+    'restaurants',
+    'data.restaurants',
+    'data.outlets',
+    'data.stores',
+    'outlets',
+    'stores',
+    'branches',
+    'providers',
+    'message.catalog.bpp/providers',
+    'data',
+  ]);
+
+  return rows.map((raw, index) => {
+    const r = applyFieldMappings(platformId, 'RESTAURANT', raw);
+    const extRestId = String(r.externalRestaurantId ?? r.restaurant_id ?? r.restaurantId ?? r.id ?? `ext_r_${index}`);
+    const extBranchId = String(r.externalBranchId ?? r.branch_id ?? r.branchId ?? r.outlet_id ?? `${extRestId}_b1`);
+    const rawCuisines = r.cuisines ?? r.cuisine_tags ?? r.categories;
+    const cuisines = Array.isArray(rawCuisines)
+      ? rawCuisines.map((c) => String(c))
+      : typeof rawCuisines === 'string'
+        ? rawCuisines.split(',').map((c) => c.trim()).filter(Boolean)
+        : ['Multi-Cuisine'];
+
+    return {
+      externalRestaurantId: extRestId,
+      externalBranchId: extBranchId,
+      name: String(r.name ?? r.restaurant_name ?? r.title ?? 'Partner Restaurant'),
+      branchName: String(r.branchName ?? r.branch_name ?? r.locality ?? r.area ?? 'Main Branch'),
+      verifiedBusinessId: r.verifiedBusinessId
+        ? String(r.verifiedBusinessId)
+        : r.fssai_id
+          ? String(r.fssai_id)
+          : r.gstin
+            ? String(r.gstin)
+            : undefined,
+      address: String(r.address ?? r.full_address ?? r.street ?? ''),
+      cityName: String(r.cityName ?? r.city ?? r.city_name ?? ''),
+      pinCode: String(r.pinCode ?? r.pincode ?? r.postal_code ?? r.zip ?? ''),
+      lat: Number(r.lat ?? r.latitude ?? getNestedValue(r, 'location.lat') ?? 0),
+      lng: Number(r.lng ?? r.longitude ?? getNestedValue(r, 'location.lng') ?? 0),
+      cuisines,
+      pureVeg: Boolean(r.pureVeg ?? r.pure_veg ?? r.is_veg ?? false),
+      rating: Number(r.rating ?? r.avg_rating ?? 0),
+      hoursLabel: String(r.hoursLabel ?? r.opening_hours ?? r.timings ?? 'Open'),
+      logo: String(r.logo ?? r.logo_url ?? r.image ?? ''),
+      coverImage: String(r.coverImage ?? r.cover_image ?? r.banner_url ?? r.image ?? ''),
+    };
+  });
+}
+
+function normalizeMenuItemsResponse(platformId: string, payload: unknown): AdapterMenuItemPayload[] {
+  const rows = extractArray(payload, [
+    'items',
+    'menuItems',
+    'menu_items',
+    'products',
+    'catalog',
+    'data.items',
+    'data.menuItems',
+    'data.menu_items',
+    'data.products',
+    'data',
+  ]);
+
+  return rows.map((raw, index) => {
+    const m = applyFieldMappings(platformId, 'MENU_ITEM', raw);
+    const extItemId = String(m.externalFoodItemId ?? m.item_id ?? m.itemId ?? m.product_id ?? m.id ?? `ext_i_${index}`);
+    const extRestId = String(m.externalRestaurantId ?? m.restaurant_id ?? m.restaurantId ?? m.outlet_id ?? '');
+    const extBranchId = String(m.externalBranchId ?? m.branch_id ?? m.branchId ?? `${extRestId}_b1`);
+    const basePriceMinor = toPriceMinor(
+      m,
+      ['basePriceMinor', 'base_price_minor', 'mrp_minor'],
+      ['basePrice', 'base_price', 'mrp', 'price'],
+      0
+    );
+    const discountedPriceMinor = toPriceMinor(
+      m,
+      ['discountedPriceMinor', 'discounted_price_minor', 'selling_price_minor', 'sale_price_minor'],
+      ['discountedPrice', 'discounted_price', 'selling_price', 'sale_price', 'price'],
+      basePriceMinor
+    );
+
+    return {
+      externalFoodItemId: extItemId,
+      externalRestaurantId: extRestId,
+      externalBranchId: extBranchId,
+      name: String(m.name ?? m.item_name ?? m.title ?? 'Menu Item'),
+      description: String(m.description ?? m.desc ?? ''),
+      externalCategoryName: String(m.externalCategoryName ?? m.category ?? m.category_name ?? 'Menu'),
+      dietLabel: normalizeDietLabel(m.dietLabel ?? m.diet_type ?? m.food_type ?? (m.is_veg === false ? 'NON_VEG' : 'VEG')),
+      basePriceMinor,
+      discountedPriceMinor,
+      packagingChargeMinor: toPriceMinor(
+        m,
+        ['packagingChargeMinor', 'packaging_charge_minor'],
+        ['packagingCharge', 'packaging_charge'],
+        0
+      ),
+      deliveryChargeMinor: toPriceMinor(
+        m,
+        ['deliveryChargeMinor', 'delivery_charge_minor'],
+        ['deliveryCharge', 'delivery_charge'],
+        0
+      ),
+      platformFeeMinor: toPriceMinor(
+        m,
+        ['platformFeeMinor', 'platform_fee_minor'],
+        ['platformFee', 'platform_fee'],
+        0
+      ),
+      taxBps: Number(m.taxBps ?? m.tax_bps ?? (m.gst_percent !== undefined ? Math.round(Number(m.gst_percent) * 100) : 500)),
+      available: m.available !== undefined ? Boolean(m.available) : m.in_stock !== undefined ? Boolean(m.in_stock) : true,
+      prepTimeMinutes: Number(m.prepTimeMinutes ?? m.prep_time_minutes ?? 15),
+      estimatedDeliveryMinutes: Number(m.estimatedDeliveryMinutes ?? m.estimated_delivery_minutes ?? 30),
+      image: String(m.image ?? m.image_url ?? m.thumbnail ?? ''),
+      offerText: m.offerText ? String(m.offerText) : m.offer_text ? String(m.offer_text) : undefined,
+      referralCheckoutUrl: m.referralCheckoutUrl
+        ? String(m.referralCheckoutUrl)
+        : m.checkout_url
+          ? String(m.checkout_url)
+          : undefined,
+    };
+  });
+}
+
+// ==================== NATIVE RASVIYO LIVE DB ADAPTER ====================
+
+function createDirectRasviyoAdapter(manifest: AdapterCapabilityManifest): PlatformAdapter {
   return {
     manifest,
     async execute(operation, platform, params = {}) {
       assertSupported(manifest, operation);
       const started = Date.now();
-      const simulatedLatency = manifest.adapterKey === 'direct_rasviyo' ? 18 : 65 + Math.floor(Math.random() * 45);
 
-      if (params.simulateError === true) {
-        throw new Error(`Simulated upstream timeout on ${platform.name} (${operation})`);
-      }
+      const liveBranches = Array.from(platformDb.restaurantBranches.values());
+      const liveRestaurants: AdapterRestaurantPayload[] = liveBranches.map((branch) => {
+        const master = platformDb.restaurantMasters.get(branch.restaurantMasterId);
+        const city = platformDb.cities.get(branch.cityId);
+        return {
+          externalRestaurantId: branch.restaurantMasterId,
+          externalBranchId: branch.id,
+          name: master?.name ?? branch.branchName,
+          branchName: branch.branchName,
+          verifiedBusinessId: master?.verifiedBusinessId,
+          address: branch.address,
+          cityName: city?.name ?? '',
+          pinCode: branch.pinCode,
+          lat: branch.lat,
+          lng: branch.lng,
+          cuisines: master?.cuisines ?? [],
+          pureVeg: master?.pureVeg ?? false,
+          rating: master?.rating ?? 0,
+          hoursLabel: branch.hoursLabel,
+          logo: master?.logo ?? '',
+          coverImage: master?.coverImage ?? '',
+        };
+      });
+
+      const liveOffers = Array.from(platformDb.foodOffers.values()).filter((o) => o.platformId === platform.id);
+      const liveItems: AdapterMenuItemPayload[] = liveOffers.map((offer) => {
+        const item = platformDb.foodItems.get(offer.foodItemId);
+        return {
+          externalFoodItemId: offer.externalFoodItemId || offer.foodItemId,
+          externalRestaurantId: offer.restaurantMasterId,
+          externalBranchId: offer.branchId,
+          name: item?.name ?? offer.externalFoodItemId,
+          description: item?.description ?? '',
+          externalCategoryName: item?.subcategory ?? item?.cuisine ?? 'Menu',
+          dietLabel: item?.dietLabel ?? 'VEG',
+          basePriceMinor: offer.basePriceMinor,
+          discountedPriceMinor: offer.discountedPriceMinor,
+          packagingChargeMinor: offer.packagingChargeMinor,
+          deliveryChargeMinor: offer.deliveryChargeMinor,
+          platformFeeMinor: offer.platformFeeMinor,
+          taxBps: offer.taxBps,
+          available: offer.available,
+          prepTimeMinutes: item?.prepTimeMinutes ?? 15,
+          estimatedDeliveryMinutes: offer.estimatedDeliveryMinutes,
+          image: item?.image ?? '',
+          offerText: offer.applicableOfferText,
+          referralCheckoutUrl: offer.referralCheckoutUrl,
+        };
+      });
 
       switch (operation) {
         case 'authenticate':
-          return {
-            authenticated: true,
-            sandbox: manifest.isSandbox,
-            tokenType: 'Bearer',
-            expiresInSeconds: 3600,
-            latencyMs: simulatedLatency,
-          };
         case 'refreshAuthentication':
           return {
-            refreshed: true,
-            sandbox: manifest.isSandbox,
-            expiresInSeconds: 3600,
-            latencyMs: simulatedLatency,
+            authenticated: true,
+            refreshed: operation === 'refreshAuthentication',
+            mode: 'DIRECT_INTERNAL_DB',
+            latencyMs: Date.now() - started,
           };
         case 'testConnection':
+        case 'reportHealth':
           return {
             reachable: true,
+            status: platform.maintenanceMode ? 'MAINTENANCE' : platform.enabled ? 'CONNECTED' : 'DISCONNECTED',
             httpStatus: 200,
             authValid: true,
-            sandbox: manifest.isSandbox,
             authorizationStatus: platform.authorizationStatus,
-            adapterVersion: '1.2.0',
-            latencyMs: simulatedLatency,
+            latencyMs: Date.now() - started,
             checkedAt: new Date().toISOString(),
           };
         case 'discoverLocations':
           return {
-            sandbox: manifest.isSandbox,
-            locations: restaurants.map((r) => ({
-              cityName: r.cityName,
-              pinCode: r.pinCode,
-              externalLocationId: `${platform.code}_${r.pinCode}`,
+            locations: Array.from(platformDb.cities.values()).map((c) => ({
+              cityId: c.id,
+              cityName: c.name,
+              externalLocationId: c.id,
             })),
           };
         case 'fetchRestaurants':
         case 'fetchBranches':
-          return {
-            sandbox: manifest.isSandbox,
-            count: restaurants.length,
-            restaurants,
-          };
+          return { count: liveRestaurants.length, restaurants: liveRestaurants };
         case 'fetchMenus':
         case 'fetchFoodItems':
-          return {
-            sandbox: manifest.isSandbox,
-            count: menuItems.length,
-            items: menuItems,
-          };
+          return { count: liveItems.length, items: liveItems };
         case 'fetchPrices':
           return {
-            sandbox: manifest.isSandbox,
-            prices: menuItems.map((m) => ({
+            prices: liveItems.map((m) => ({
               externalFoodItemId: m.externalFoodItemId,
               basePriceMinor: m.basePriceMinor,
               discountedPriceMinor: m.discountedPriceMinor,
@@ -264,39 +879,29 @@ function makeSandboxAdapter(config: {
           };
         case 'fetchAvailability':
           return {
-            sandbox: manifest.isSandbox,
-            availability: menuItems.map((m) => ({
+            availability: liveItems.map((m) => ({
               externalFoodItemId: m.externalFoodItemId,
               available: m.available,
             })),
           };
         case 'checkServiceability': {
           const pinCode = String(params.pinCode ?? '');
-          const serviceable = restaurants.some((r) => !pinCode || r.pinCode === pinCode);
-          return {
-            serviceable,
-            pinCode,
-            deliveryAvailable: serviceable,
-            sandbox: manifest.isSandbox,
-          };
+          const serviceable = liveRestaurants.some((r) => !pinCode || r.pinCode === pinCode);
+          return { serviceable, pinCode, deliveryAvailable: serviceable };
         }
         case 'validateCart':
-          return {
-            valid: true,
-            itemsChecked: Array.isArray(params.items) ? params.items.length : 0,
-            sandbox: manifest.isSandbox,
-          };
+          return { valid: true, itemsChecked: Array.isArray(params.items) ? params.items.length : 0 };
         case 'requestQuote': {
-          const subtotal = Number(params.foodSubtotalMinor ?? 30000);
-          const packaging = Number(params.packagingMinor ?? 2000);
-          const delivery = Number(params.deliveryFeeMinor ?? 2900);
-          const platformFee = Number(params.platformFeeMinor ?? 600);
+          const subtotal = Number(params.foodSubtotalMinor ?? 0);
+          const packaging = Number(params.packagingMinor ?? 0);
+          const delivery = Number(params.deliveryFeeMinor ?? 0);
+          const platformFee = Number(params.platformFeeMinor ?? 0);
           const discount = Number(params.discountMinor ?? 0);
           const taxBps = Number(params.taxBps ?? 500);
           const taxMinor = Math.round(((subtotal + packaging) * taxBps) / 10000);
           const totalMinor = Math.max(0, subtotal + packaging + delivery + platformFee + taxMinor - discount);
           const quote: AdapterQuoteResult = {
-            externalQuoteId: `extq_${platform.code}_${crypto.randomBytes(4).toString('hex')}`,
+            externalQuoteId: `rsq_${crypto.randomBytes(5).toString('hex')}`,
             foodSubtotalMinor: subtotal,
             packagingMinor: packaging,
             deliveryFeeMinor: delivery,
@@ -304,30 +909,35 @@ function makeSandboxAdapter(config: {
             taxMinor,
             discountMinor: discount,
             totalMinor,
-            estimatedDeliveryMinutes: Number(params.estimatedDeliveryMinutes ?? 32),
+            estimatedDeliveryMinutes: Number(params.estimatedDeliveryMinutes ?? 28),
             expiresAt: new Date(Date.now() + 10 * 60_000).toISOString(),
             authoritative: true,
           };
-          return { ...quote, sandbox: manifest.isSandbox };
+          return { ...quote };
         }
         case 'createOrder': {
           const result: AdapterOrderResult = {
-            externalOrderId: `EXT-${platform.code.toUpperCase()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`,
+            externalOrderId: `RSV-${crypto.randomBytes(4).toString('hex').toUpperCase()}`,
             externalStatus: 'PLACED',
             normalizedStatus: 'ORDER_PLACED',
             deliveryOwner: manifest.defaultDeliveryOwner,
-            trackingSupported: manifest.supportedOperations.includes('retrieveDeliveryStatus'),
-            estimatedDeliveryMinutes: Number(params.estimatedDeliveryMinutes ?? 32),
+            trackingSupported: true,
+            estimatedDeliveryMinutes: Number(params.estimatedDeliveryMinutes ?? 28),
           };
-          return { ...result, sandbox: manifest.isSandbox };
+          return { ...result };
         }
         case 'retrieveOrder': {
-          const extStatus = String(params.externalStatus ?? 'PREPARING');
+          const extId = String(params.externalOrderId ?? '');
+          const order = Array.from(platformDb.universalOrders.values()).find(
+            (o) => o.externalOrderId === extId || o.id === extId
+          );
+          if (!order) {
+            throw new PartnerApiError('ORDER_NOT_FOUND', `Order '${extId}' not found in Rasviyo DB.`, 404);
+          }
           return {
-            externalOrderId: String(params.externalOrderId ?? 'EXT-DEMO-001'),
-            externalStatus: extStatus,
-            normalizedStatus: normalizeExternalStatus(extStatus),
-            sandbox: manifest.isSandbox,
+            externalOrderId: order.externalOrderId ?? order.id,
+            externalStatus: order.externalStatus ?? order.status,
+            normalizedStatus: order.status,
           };
         }
         case 'cancelOrder':
@@ -336,69 +946,456 @@ function makeSandboxAdapter(config: {
             externalOrderId: String(params.externalOrderId ?? ''),
             externalStatus: 'CANCELLED',
             normalizedStatus: 'CANCELLED',
-            sandbox: manifest.isSandbox,
           };
         case 'retrieveDeliveryStatus': {
-          const extStatus = String(params.externalStatus ?? 'OUT_FOR_DELIVERY');
+          const extId = String(params.externalOrderId ?? '');
+          const order = Array.from(platformDb.universalOrders.values()).find(
+            (o) => o.externalOrderId === extId || o.id === extId
+          );
           const statusRes: AdapterDeliveryStatusResult = {
-            externalStatus: extStatus,
-            normalizedStatus: normalizeExternalStatus(extStatus),
+            externalStatus: order?.externalStatus ?? String(params.externalStatus ?? 'ORDER_PLACED'),
+            normalizedStatus: order?.status ?? normalizeExternalStatus(String(params.externalStatus ?? 'ORDER_PLACED')),
             deliveryOwner: manifest.defaultDeliveryOwner,
             trackingSupported: true,
-            estimatedDeliveryMinutes: 18,
-            riderName: manifest.providesLiveGps ? 'Assigned Partner Rider' : undefined,
-            riderPhoneMasked: manifest.providesLiveGps ? '+9198••••22' : undefined,
-            // Only supply GPS when the source actually has live GPS capability
-            gpsLocation: manifest.providesLiveGps
-              ? {
-                  lat: Number(params.branchLat ?? 26.2124),
-                  lng: Number(params.branchLng ?? 78.1772),
-                  updatedAt: new Date().toISOString(),
-                }
-              : null,
+            estimatedDeliveryMinutes: 20,
+            gpsLocation: null,
           };
-          return { ...statusRes, sandbox: manifest.isSandbox };
+          return { ...statusRes };
         }
         case 'retrievePaymentStatus':
-          return {
-            paymentState: 'CAPTURED',
-            providerRef: `pay_${platform.code}_${crypto.randomBytes(4).toString('hex')}`,
-            sandbox: manifest.isSandbox,
-          };
         case 'retrieveRefundStatus':
-          return {
-            refundState: 'SUCCEEDED',
-            refundRef: `ref_${platform.code}_${crypto.randomBytes(4).toString('hex')}`,
-            sandbox: manifest.isSandbox,
-          };
+        case 'reconcileSettlement':
         case 'processWebhook':
           return {
             accepted: true,
-            eventType: String(params.eventType ?? 'order.status_updated'),
-            normalizedStatus: params.externalStatus
-              ? normalizeExternalStatus(String(params.externalStatus))
-              : undefined,
-            processedAt: new Date().toISOString(),
-          };
-        case 'reconcileSettlement':
-          return {
-            reconciled: true,
-            discrepancyMinor: 0,
             checkedAt: new Date().toISOString(),
-            sandbox: manifest.isSandbox,
-          };
-        case 'reportHealth':
-          return {
-            status: platform.maintenanceMode ? 'MAINTENANCE' : platform.enabled ? 'CONNECTED' : 'DISCONNECTED',
-            latencyMs: Date.now() - started + simulatedLatency,
-            httpStatus: 200,
-            authValid: true,
-            sandbox: manifest.isSandbox,
           };
       }
     },
   };
 }
+
+// ==================== LIVE EXTERNAL HTTP PARTNER ADAPTER ====================
+
+function createLiveHttpAdapter(config: {
+  manifest: AdapterCapabilityManifest;
+  profile: EndpointProfile;
+}): PlatformAdapter {
+  const { manifest, profile } = config;
+
+  return {
+    manifest,
+    async execute(operation, platform, params = {}) {
+      assertSupported(manifest, operation);
+
+      if (operation === 'processWebhook') {
+        const webhook = Array.from(platformDb.webhooks.values()).find((w) => w.platformId === platform.id);
+        const signature = params.signature ? String(params.signature) : '';
+        const rawPayload = typeof params.rawBody === 'string' ? params.rawBody : JSON.stringify(params.payload ?? params);
+        if (webhook?.verifySignature) {
+          const secret = safeDecrypt(webhook.encryptedSigningSecret);
+          if (!secret || !signature) {
+            throw new PartnerApiError(
+              'WEBHOOK_SIGNATURE_MISSING',
+              `Webhook signature verification failed for '${platform.name}': missing signature or signing secret.`,
+              401
+            );
+          }
+          const expected = crypto.createHmac('sha256', secret).update(rawPayload).digest('hex');
+          const sigBuf = Buffer.from(signature.replace(/^sha256=/i, ''), 'utf8');
+          const expBuf = Buffer.from(expected, 'utf8');
+          if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+            throw new PartnerApiError(
+              'WEBHOOK_SIGNATURE_INVALID',
+              `Invalid HMAC-SHA256 webhook signature for '${platform.name}'.`,
+              401
+            );
+          }
+        }
+        return {
+          accepted: true,
+          verified: Boolean(webhook?.verifySignature),
+          eventType: String(params.eventType ?? 'order.status_updated'),
+          normalizedStatus: params.externalStatus
+            ? normalizeExternalStatus(String(params.externalStatus))
+            : undefined,
+          processedAt: new Date().toISOString(),
+        };
+      }
+
+      const apiConfig = getApiConfig(platform);
+      const ep = apiConfig.endpoints ?? {};
+
+      switch (operation) {
+        case 'authenticate':
+        case 'refreshAuthentication': {
+          const cred = getActiveCredential(platform.id);
+          if (!cred) {
+            throw new PartnerApiError(
+              'MISSING_CREDENTIALS',
+              `No active credential found for '${platform.name}'. Save live API credentials in Credential Vault.`,
+              401
+            );
+          }
+          const started = Date.now();
+          if (cred.authMethod === 'OAUTH2_CLIENT_CREDENTIALS') {
+            const token = await fetchOAuth2Token(
+              platform,
+              apiConfig,
+              cred,
+              profile,
+              operation === 'refreshAuthentication'
+            );
+            return {
+              authenticated: true,
+              refreshed: operation === 'refreshAuthentication',
+              tokenType: token.tokenType,
+              expiresAt: new Date(token.expiresAtMs).toISOString(),
+              latencyMs: Date.now() - started,
+            };
+          }
+          const healthRes = await performLiveRequest({
+            platform,
+            apiConfig,
+            profile,
+            method: 'GET',
+            path: ep.health || profile.health,
+          });
+          return {
+            authenticated: true,
+            refreshed: operation === 'refreshAuthentication',
+            httpStatus: healthRes.httpStatus,
+            latencyMs: healthRes.latencyMs,
+          };
+        }
+
+        case 'testConnection':
+        case 'reportHealth': {
+          const res = await performLiveRequest<Record<string, unknown>>({
+            platform,
+            apiConfig,
+            profile,
+            method: 'GET',
+            path: ep.health || profile.health,
+          });
+          return {
+            reachable: true,
+            status: platform.maintenanceMode ? 'MAINTENANCE' : platform.enabled ? 'CONNECTED' : 'DISCONNECTED',
+            httpStatus: res.httpStatus,
+            authValid: true,
+            authorizationStatus: platform.authorizationStatus,
+            endpoint: res.url,
+            latencyMs: res.latencyMs,
+            checkedAt: new Date().toISOString(),
+            upstream: res.data,
+          };
+        }
+
+        case 'discoverLocations': {
+          const res = await performLiveRequest<unknown>({
+            platform,
+            apiConfig,
+            profile,
+            method: 'GET',
+            path: profile.locations,
+          });
+          const locations = extractArray(res.data, ['locations', 'cities', 'zones', 'data.locations', 'data']);
+          return { count: locations.length, locations, latencyMs: res.latencyMs };
+        }
+
+        case 'fetchRestaurants':
+        case 'fetchBranches': {
+          const res = await performLiveRequest<unknown>({
+            platform,
+            apiConfig,
+            profile,
+            method: 'GET',
+            path: ep.restaurants || profile.restaurants,
+            query: {
+              city: params.cityName ? String(params.cityName) : undefined,
+              pincode: params.pinCode ? String(params.pinCode) : undefined,
+              page: params.page !== undefined ? Number(params.page) : undefined,
+              limit: params.limit !== undefined ? Number(params.limit) : undefined,
+            },
+          });
+          const restaurants = normalizeRestaurantsResponse(platform.id, res.data);
+          return { count: restaurants.length, restaurants, httpStatus: res.httpStatus, latencyMs: res.latencyMs };
+        }
+
+        case 'fetchMenus':
+        case 'fetchFoodItems': {
+          const res = await performLiveRequest<unknown>({
+            platform,
+            apiConfig,
+            profile,
+            method: 'GET',
+            path: ep.menus || profile.menus,
+            query: {
+              restaurantId: params.externalRestaurantId ? String(params.externalRestaurantId) : undefined,
+              branchId: params.externalBranchId ? String(params.externalBranchId) : undefined,
+              page: params.page !== undefined ? Number(params.page) : undefined,
+              limit: params.limit !== undefined ? Number(params.limit) : undefined,
+            },
+          });
+          const items = normalizeMenuItemsResponse(platform.id, res.data);
+          return { count: items.length, items, httpStatus: res.httpStatus, latencyMs: res.latencyMs };
+        }
+
+        case 'fetchPrices': {
+          const res = await performLiveRequest<unknown>({
+            platform,
+            apiConfig,
+            profile,
+            method: 'GET',
+            path: ep.prices || profile.prices,
+            query: {
+              restaurantId: params.externalRestaurantId ? String(params.externalRestaurantId) : undefined,
+            },
+          });
+          const items = normalizeMenuItemsResponse(platform.id, res.data);
+          return {
+            prices: items.map((m) => ({
+              externalFoodItemId: m.externalFoodItemId,
+              basePriceMinor: m.basePriceMinor,
+              discountedPriceMinor: m.discountedPriceMinor,
+              packagingChargeMinor: m.packagingChargeMinor,
+              deliveryChargeMinor: m.deliveryChargeMinor,
+              platformFeeMinor: m.platformFeeMinor,
+              taxBps: m.taxBps,
+            })),
+            latencyMs: res.latencyMs,
+          };
+        }
+
+        case 'fetchAvailability': {
+          const res = await performLiveRequest<unknown>({
+            platform,
+            apiConfig,
+            profile,
+            method: 'GET',
+            path: ep.availability || profile.availability,
+            query: {
+              restaurantId: params.externalRestaurantId ? String(params.externalRestaurantId) : undefined,
+            },
+          });
+          const items = normalizeMenuItemsResponse(platform.id, res.data);
+          return {
+            availability: items.map((m) => ({
+              externalFoodItemId: m.externalFoodItemId,
+              available: m.available,
+            })),
+            latencyMs: res.latencyMs,
+          };
+        }
+
+        case 'checkServiceability': {
+          const res = await performLiveRequest<Record<string, unknown>>({
+            platform,
+            apiConfig,
+            profile,
+            method: 'POST',
+            path: profile.serviceability,
+            body: params,
+          });
+          const d = (res.data?.data && typeof res.data.data === 'object' ? res.data.data : res.data) as Record<string, unknown>;
+          return {
+            serviceable: Boolean(d.serviceable ?? d.available ?? false),
+            pinCode: String(params.pinCode ?? d.pinCode ?? ''),
+            deliveryAvailable: Boolean(d.deliveryAvailable ?? d.serviceable ?? false),
+            latencyMs: res.latencyMs,
+          };
+        }
+
+        case 'validateCart': {
+          const res = await performLiveRequest<Record<string, unknown>>({
+            platform,
+            apiConfig,
+            profile,
+            method: 'POST',
+            path: profile.validateCart,
+            body: params,
+          });
+          const d = (res.data?.data && typeof res.data.data === 'object' ? res.data.data : res.data) as Record<string, unknown>;
+          return {
+            valid: Boolean(d.valid ?? true),
+            itemsChecked: Number(d.itemsChecked ?? (Array.isArray(params.items) ? params.items.length : 0)),
+            latencyMs: res.latencyMs,
+          };
+        }
+
+        case 'requestQuote': {
+          const res = await performLiveRequest<Record<string, unknown>>({
+            platform,
+            apiConfig,
+            profile,
+            method: 'POST',
+            path: ep.quote || profile.quote,
+            body: params,
+          });
+          const d = (res.data?.data && typeof res.data.data === 'object' ? res.data.data : res.data) as Record<string, unknown>;
+          const quote: AdapterQuoteResult = {
+            externalQuoteId: String(d.externalQuoteId ?? d.quote_id ?? d.id ?? ''),
+            foodSubtotalMinor: toMinorUnits(d.foodSubtotalMinor ?? d.subtotal_minor ?? params.foodSubtotalMinor, 0),
+            packagingMinor: toMinorUnits(d.packagingMinor ?? d.packaging_minor ?? params.packagingMinor, 0),
+            deliveryFeeMinor: toMinorUnits(d.deliveryFeeMinor ?? d.delivery_fee_minor ?? params.deliveryFeeMinor, 0),
+            platformFeeMinor: toMinorUnits(d.platformFeeMinor ?? d.platform_fee_minor ?? params.platformFeeMinor, 0),
+            taxMinor: toMinorUnits(d.taxMinor ?? d.tax_minor, 0),
+            discountMinor: toMinorUnits(d.discountMinor ?? d.discount_minor ?? params.discountMinor, 0),
+            totalMinor: toMinorUnits(d.totalMinor ?? d.total_minor, 0),
+            estimatedDeliveryMinutes: Number(d.estimatedDeliveryMinutes ?? d.eta_minutes ?? params.estimatedDeliveryMinutes ?? 30),
+            expiresAt: String(d.expiresAt ?? d.expires_at ?? new Date(Date.now() + 10 * 60_000).toISOString()),
+            authoritative: true,
+          };
+          return { ...quote, latencyMs: res.latencyMs };
+        }
+
+        case 'createOrder': {
+          const res = await performLiveRequest<Record<string, unknown>>({
+            platform,
+            apiConfig,
+            profile,
+            method: 'POST',
+            path: ep.orders || profile.orders,
+            body: params,
+          });
+          const d = (res.data?.data && typeof res.data.data === 'object' ? res.data.data : res.data) as Record<string, unknown>;
+          const extStatus = String(d.externalStatus ?? d.status ?? 'PLACED');
+          const result: AdapterOrderResult = {
+            externalOrderId: String(d.externalOrderId ?? d.order_id ?? d.id ?? ''),
+            externalStatus: extStatus,
+            normalizedStatus: normalizeExternalStatus(extStatus),
+            deliveryOwner: manifest.defaultDeliveryOwner,
+            trackingSupported: manifest.supportedOperations.includes('retrieveDeliveryStatus'),
+            estimatedDeliveryMinutes: Number(d.estimatedDeliveryMinutes ?? d.eta_minutes ?? 30),
+          };
+          return { ...result, latencyMs: res.latencyMs };
+        }
+
+        case 'retrieveOrder': {
+          const extOrderId = String(params.externalOrderId ?? '');
+          if (!extOrderId) {
+            throw new PartnerApiError('MISSING_ORDER_ID', 'externalOrderId is required for retrieveOrder.', 400);
+          }
+          const res = await performLiveRequest<Record<string, unknown>>({
+            platform,
+            apiConfig,
+            profile,
+            method: 'GET',
+            path: `${(ep.orders || profile.orders).replace(/\/+$/, '')}/${encodeURIComponent(extOrderId)}`,
+          });
+          const d = (res.data?.data && typeof res.data.data === 'object' ? res.data.data : res.data) as Record<string, unknown>;
+          const extStatus = String(d.externalStatus ?? d.status ?? 'ORDER_PLACED');
+          return {
+            externalOrderId: String(d.externalOrderId ?? d.order_id ?? extOrderId),
+            externalStatus: extStatus,
+            normalizedStatus: normalizeExternalStatus(extStatus),
+            latencyMs: res.latencyMs,
+          };
+        }
+
+        case 'cancelOrder': {
+          const extOrderId = String(params.externalOrderId ?? '');
+          if (!extOrderId) {
+            throw new PartnerApiError('MISSING_ORDER_ID', 'externalOrderId is required for cancelOrder.', 400);
+          }
+          const res = await performLiveRequest<Record<string, unknown>>({
+            platform,
+            apiConfig,
+            profile,
+            method: 'POST',
+            path: `${(ep.orders || profile.orders).replace(/\/+$/, '')}/${encodeURIComponent(extOrderId)}/cancel`,
+            body: { reason: params.reason ? String(params.reason) : 'Cancelled by customer' },
+          });
+          const d = (res.data?.data && typeof res.data.data === 'object' ? res.data.data : res.data) as Record<string, unknown>;
+          const extStatus = String(d.externalStatus ?? d.status ?? 'CANCELLED');
+          return {
+            cancelled: Boolean(d.cancelled ?? true),
+            externalOrderId: extOrderId,
+            externalStatus: extStatus,
+            normalizedStatus: normalizeExternalStatus(extStatus),
+            latencyMs: res.latencyMs,
+          };
+        }
+
+        case 'retrieveDeliveryStatus': {
+          const extOrderId = String(params.externalOrderId ?? '');
+          if (!extOrderId) {
+            throw new PartnerApiError('MISSING_ORDER_ID', 'externalOrderId is required for retrieveDeliveryStatus.', 400);
+          }
+          const res = await performLiveRequest<Record<string, unknown>>({
+            platform,
+            apiConfig,
+            profile,
+            method: 'GET',
+            path: `${(ep.tracking || profile.tracking).replace(/\/+$/, '')}/${encodeURIComponent(extOrderId)}`,
+          });
+          const d = (res.data?.data && typeof res.data.data === 'object' ? res.data.data : res.data) as Record<string, unknown>;
+          const extStatus = String(d.externalStatus ?? d.status ?? 'ORDER_PLACED');
+          const gpsRaw = d.gpsLocation && typeof d.gpsLocation === 'object' ? (d.gpsLocation as Record<string, unknown>) : null;
+          const statusRes: AdapterDeliveryStatusResult = {
+            externalStatus: extStatus,
+            normalizedStatus: normalizeExternalStatus(extStatus),
+            deliveryOwner: manifest.defaultDeliveryOwner,
+            trackingSupported: true,
+            estimatedDeliveryMinutes: Number(d.estimatedDeliveryMinutes ?? d.eta_minutes ?? 25),
+            riderName: d.riderName ? String(d.riderName) : undefined,
+            riderPhoneMasked: d.riderPhoneMasked ? String(d.riderPhoneMasked) : undefined,
+            gpsLocation:
+              gpsRaw && gpsRaw.lat !== undefined && gpsRaw.lng !== undefined
+                ? {
+                    lat: Number(gpsRaw.lat),
+                    lng: Number(gpsRaw.lng),
+                    updatedAt: String(gpsRaw.updatedAt ?? new Date().toISOString()),
+                  }
+                : null,
+          };
+          return { ...statusRes, latencyMs: res.latencyMs };
+        }
+
+        case 'retrievePaymentStatus': {
+          const ref = String(params.externalOrderId ?? params.paymentRef ?? '');
+          const res = await performLiveRequest<Record<string, unknown>>({
+            platform,
+            apiConfig,
+            profile,
+            method: 'GET',
+            path: `${profile.payments.replace(/\/+$/, '')}/${encodeURIComponent(ref)}`,
+          });
+          return { ...(res.data ?? {}), latencyMs: res.latencyMs };
+        }
+
+        case 'retrieveRefundStatus': {
+          const ref = String(params.refundRef ?? params.externalOrderId ?? '');
+          const res = await performLiveRequest<Record<string, unknown>>({
+            platform,
+            apiConfig,
+            profile,
+            method: 'GET',
+            path: `${profile.refunds.replace(/\/+$/, '')}/${encodeURIComponent(ref)}`,
+          });
+          return { ...(res.data ?? {}), latencyMs: res.latencyMs };
+        }
+
+        case 'reconcileSettlement': {
+          const res = await performLiveRequest<Record<string, unknown>>({
+            platform,
+            apiConfig,
+            profile,
+            method: 'GET',
+            path: profile.settlements,
+            query: {
+              from: params.from ? String(params.from) : undefined,
+              to: params.to ? String(params.to) : undefined,
+            },
+          });
+          return { reconciled: true, checkedAt: new Date().toISOString(), ...(res.data ?? {}), latencyMs: res.latencyMs };
+        }
+      }
+    },
+  };
+}
+
+// ==================== CAPABILITY SETS & ENDPOINT PROFILES ====================
 
 const FULL_OPS: AdapterOperation[] = [
   'authenticate',
@@ -425,20 +1422,6 @@ const FULL_OPS: AdapterOperation[] = [
   'reportHealth',
 ];
 
-const REFERRAL_ONLY_OPS: AdapterOperation[] = [
-  'authenticate',
-  'testConnection',
-  'discoverLocations',
-  'fetchRestaurants',
-  'fetchBranches',
-  'fetchMenus',
-  'fetchFoodItems',
-  'fetchPrices',
-  'fetchAvailability',
-  'checkServiceability',
-  'reportHealth',
-];
-
 const POS_OPS: AdapterOperation[] = [
   'authenticate',
   'refreshAuthentication',
@@ -459,18 +1442,116 @@ const POS_OPS: AdapterOperation[] = [
   'reportHealth',
 ];
 
-// ==================== ADAPTER REGISTRY ====================
+const REFERRAL_ONLY_OPS: AdapterOperation[] = [
+  'authenticate',
+  'testConnection',
+  'discoverLocations',
+  'fetchRestaurants',
+  'fetchBranches',
+  'fetchMenus',
+  'fetchFoodItems',
+  'fetchPrices',
+  'fetchAvailability',
+  'checkServiceability',
+  'reportHealth',
+];
+
+const STANDARD_REST_PROFILE: EndpointProfile = {
+  health: '/health',
+  locations: '/locations',
+  restaurants: '/restaurants',
+  menus: '/menus/items',
+  prices: '/menus/prices',
+  availability: '/menus/availability',
+  serviceability: '/serviceability/check',
+  validateCart: '/cart/validate',
+  quote: '/quotes',
+  orders: '/orders',
+  tracking: '/orders/tracking',
+  payments: '/payments',
+  refunds: '/refunds',
+  settlements: '/settlements',
+  oauthToken: '/oauth/token',
+};
+
+const ONDC_BECKN_PROFILE: EndpointProfile = {
+  health: '/health',
+  locations: '/beckn/locations',
+  restaurants: '/beckn/search/restaurants',
+  menus: '/beckn/search/catalog',
+  prices: '/beckn/search/prices',
+  availability: '/beckn/search/availability',
+  serviceability: '/beckn/serviceability',
+  validateCart: '/beckn/select',
+  quote: '/beckn/select',
+  orders: '/beckn/confirm',
+  tracking: '/beckn/track',
+  payments: '/beckn/status',
+  refunds: '/beckn/refunds',
+  settlements: '/beckn/settlements',
+  oauthToken: '/oauth/token',
+};
+
+const POS_PROFILE: EndpointProfile = {
+  health: '/health',
+  locations: '/outlets/locations',
+  restaurants: '/outlets',
+  menus: '/menus',
+  prices: '/menus/prices',
+  availability: '/menus/availability',
+  serviceability: '/outlets/serviceability',
+  validateCart: '/cart/validate',
+  quote: '/quotes',
+  orders: '/orders',
+  tracking: '/orders/status',
+  payments: '/payments',
+  refunds: '/refunds',
+  settlements: '/settlements',
+  oauthToken: '/oauth/token',
+};
+
+// ==================== ADAPTER REGISTRY (100% LIVE, ZERO STATIC DATA) ====================
 
 const adapterRegistry = new Map<string, PlatformAdapter>();
 
 function registerDefaultAdapters() {
-  // 1. Direct Rasviyo Platform (Model A — Live First-Party)
+  // 1. Native Rasviyo Direct Marketplace (reads live DB dynamically)
   adapterRegistry.set(
     'direct_rasviyo',
-    makeSandboxAdapter({
+    createDirectRasviyoAdapter({
+      adapterKey: 'direct_rasviyo',
+      displayName: 'Rasviyo Direct Marketplace Engine',
+      isSandbox: false,
+      supportedOperations: FULL_OPS,
+      supportedCapabilities: [
+        'RESTAURANT_SYNC',
+        'MENU_SYNC',
+        'FOOD_ITEM_SYNC',
+        'PRICE_SYNC',
+        'AVAILABILITY_SYNC',
+        'LOCATION_SYNC',
+        'ORDER_PLACEMENT',
+        'ORDER_CANCELLATION',
+        'PAYMENT_VERIFICATION',
+        'REFUND_PROCESSING',
+        'DELIVERY_TRACKING',
+        'CUSTOMER_SUPPORT',
+        'SETTLEMENT_RECONCILIATION',
+      ],
+      supportedOrderingModels: ['DIRECT'],
+      defaultDeliveryOwner: 'RASVIYO',
+      providesLiveGps: true,
+      description: 'First-party Rasviyo direct marketplace powered by live Rasviyo database records.',
+    })
+  );
+
+  // 2. Swiggy Partner API (Live HTTP)
+  adapterRegistry.set(
+    'swiggy_partner_api',
+    createLiveHttpAdapter({
       manifest: {
-        adapterKey: 'direct_rasviyo',
-        displayName: 'Direct Rasviyo Platform',
+        adapterKey: 'swiggy_partner_api',
+        displayName: 'Swiggy Partner API (Live HTTPS)',
         isSandbox: false,
         supportedOperations: FULL_OPS,
         supportedCapabilities: [
@@ -483,87 +1564,26 @@ function registerDefaultAdapters() {
           'ORDER_PLACEMENT',
           'ORDER_CANCELLATION',
           'PAYMENT_VERIFICATION',
-          'REFUND_PROCESSING',
           'DELIVERY_TRACKING',
-          'CUSTOMER_SUPPORT',
           'SETTLEMENT_RECONCILIATION',
         ],
-        supportedOrderingModels: ['DIRECT'],
-        defaultDeliveryOwner: 'RASVIYO',
+        supportedOrderingModels: ['INTEGRATED_EXTERNAL', 'REFERRAL_EXTERNAL'],
+        defaultDeliveryOwner: 'EXTERNAL_PLATFORM',
         providesLiveGps: true,
-        description: 'Native first-party Rasviyo restaurant management, POS, QR ordering, and rider delivery.',
+        description: 'Live HTTPS integration with Swiggy Partner API for catalog, pricing, availability, and orders.',
       },
-      restaurants: [
-        {
-          externalRestaurantId: 'kk_r1',
-          externalBranchId: 'kk_r1_gwl',
-          name: 'Gwalior Zaika Kitchen',
-          branchName: 'City Centre Flagship',
-          verifiedBusinessId: 'FSSAI-21423110004821',
-          address: 'Shop 12, City Centre Main Road, Gwalior',
-          cityName: 'Gwalior',
-          pinCode: '474011',
-          lat: 26.2124,
-          lng: 78.1772,
-          cuisines: ['North Indian', 'Biryani', 'Thali'],
-          pureVeg: false,
-          rating: 4.5,
-          hoursLabel: '11:00 AM – 11:00 PM',
-          logo: 'https://images.unsplash.com/photo-1585937421612-70a008356fbe?w=240',
-          coverImage: 'https://images.unsplash.com/photo-1585937421612-70a008356fbe?w=900',
-        },
-        {
-          externalRestaurantId: 'kk_r2',
-          externalBranchId: 'kk_r2_ind',
-          name: 'Sarafa Spice House',
-          branchName: 'Vijay Nagar, Indore',
-          verifiedBusinessId: 'FSSAI-21423990001204',
-          address: 'Plot 18, Scheme 54, Vijay Nagar, Indore',
-          cityName: 'Indore',
-          pinCode: '452010',
-          lat: 22.7533,
-          lng: 75.8937,
-          cuisines: ['Street Food', 'Snacks', 'Thali'],
-          pureVeg: true,
-          rating: 4.6,
-          hoursLabel: '10:00 AM – 11:30 PM',
-          logo: 'https://images.unsplash.com/photo-1601050690597-df0568f70950?w=240',
-          coverImage: 'https://images.unsplash.com/photo-1601050690597-df0568f70950?w=900',
-        },
-      ],
-      menuItems: [
-        {
-          externalFoodItemId: 'kk_m1',
-          externalRestaurantId: 'kk_r1',
-          externalBranchId: 'kk_r1_gwl',
-          name: 'Royal Paneer Butter Masala Thali',
-          description: 'Rich tomato-cashew paneer, dal makhani, jeera rice, 2 butter naan, gulab jamun',
-          externalCategoryName: 'Signature Thalis',
-          dietLabel: 'VEG',
-          basePriceMinor: 26900,
-          discountedPriceMinor: 24900,
-          packagingChargeMinor: 1500,
-          deliveryChargeMinor: 2900,
-          platformFeeMinor: 500,
-          taxBps: 500,
-          available: true,
-          prepTimeMinutes: 18,
-          estimatedDeliveryMinutes: 28,
-          image: 'https://images.unsplash.com/photo-1546833999-b9f581a1996d?w=600',
-          offerText: '₹20 OFF on Rasviyo Direct',
-        },
-      ],
+      profile: STANDARD_REST_PROFILE,
     })
   );
 
-  // 2. Demo External Restaurant Ordering Platform (Model B — Sandbox)
+  // 3. Zomato Partner API (Live HTTP)
   adapterRegistry.set(
-    'demo_external_ordering',
-    makeSandboxAdapter({
+    'zomato_partner_api',
+    createLiveHttpAdapter({
       manifest: {
-        adapterKey: 'demo_external_ordering',
-        displayName: 'External Restaurant Ordering Platform (Demo Sandbox)',
-        isSandbox: true,
+        adapterKey: 'zomato_partner_api',
+        displayName: 'Zomato Partner API (Live HTTPS)',
+        isSandbox: false,
         supportedOperations: FULL_OPS,
         supportedCapabilities: [
           'RESTAURANT_SYNC',
@@ -575,436 +1595,26 @@ function registerDefaultAdapters() {
           'ORDER_PLACEMENT',
           'ORDER_CANCELLATION',
           'PAYMENT_VERIFICATION',
-          'REFUND_PROCESSING',
           'DELIVERY_TRACKING',
           'SETTLEMENT_RECONCILIATION',
         ],
-        supportedOrderingModels: ['INTEGRATED_EXTERNAL'],
+        supportedOrderingModels: ['INTEGRATED_EXTERNAL', 'REFERRAL_EXTERNAL'],
         defaultDeliveryOwner: 'EXTERNAL_PLATFORM',
         providesLiveGps: true,
-        description: 'Simulated authorized third-party food delivery marketplace adapter for Gwalior–Chambal & Bundelkhand.',
+        description: 'Live HTTPS integration with Zomato Partner API for restaurants, menus, pricing, and orders.',
       },
-      restaurants: [
-        {
-          externalRestaurantId: 'ext_ord_gwl_1',
-          externalBranchId: 'ext_ord_gwl_1_b1',
-          name: 'Gwalior Zaika Kitchen',
-          branchName: 'City Centre Main Road',
-          verifiedBusinessId: 'FSSAI-21423110004821',
-          address: 'Shop 12, City Centre Main Road, Gwalior',
-          cityName: 'Gwalior',
-          pinCode: '474011',
-          lat: 26.2125,
-          lng: 78.1773,
-          cuisines: ['North Indian', 'Biryani', 'Thali'],
-          pureVeg: false,
-          rating: 4.4,
-          hoursLabel: '11:00 AM – 11:00 PM',
-          logo: 'https://images.unsplash.com/photo-1585937421612-70a008356fbe?w=240',
-          coverImage: 'https://images.unsplash.com/photo-1585937421612-70a008356fbe?w=900',
-        },
-        {
-          externalRestaurantId: 'ext_ord_dat_1',
-          externalBranchId: 'ext_ord_dat_1_b1',
-          name: 'Peetambara Bhojnalaya',
-          branchName: 'Datia Town Market',
-          verifiedBusinessId: 'FSSAI-21423110009123',
-          address: 'Near Peetambara Peeth Road, Datia',
-          cityName: 'Datia',
-          pinCode: '475661',
-          lat: 25.6702,
-          lng: 78.4608,
-          cuisines: ['Thali', 'North Indian', 'Vegetarian'],
-          pureVeg: true,
-          rating: 4.5,
-          hoursLabel: '09:00 AM – 10:30 PM',
-          logo: 'https://images.unsplash.com/photo-1626777552726-4a6b54c97e46?w=240',
-          coverImage: 'https://images.unsplash.com/photo-1626777552726-4a6b54c97e46?w=900',
-        },
-        {
-          externalRestaurantId: 'ext_ord_sim_dup',
-          externalBranchId: 'ext_ord_sim_dup_b1',
-          name: 'Gwalior Zaika Express',
-          branchName: 'Morar Cantt Road (Unverified Match)',
-          address: '44 Cantt Bazaar, Morar, Gwalior',
-          cityName: 'Gwalior',
-          pinCode: '474006',
-          lat: 26.228,
-          lng: 78.215,
-          cuisines: ['North Indian', 'Snacks'],
-          pureVeg: false,
-          rating: 4.1,
-          hoursLabel: '12:00 PM – 11:00 PM',
-          logo: 'https://images.unsplash.com/photo-1585937421612-70a008356fbe?w=240',
-          coverImage: 'https://images.unsplash.com/photo-1585937421612-70a008356fbe?w=900',
-        },
-      ],
-      menuItems: [
-        {
-          externalFoodItemId: 'ext_m_paneer_1',
-          externalRestaurantId: 'ext_ord_gwl_1',
-          externalBranchId: 'ext_ord_gwl_1_b1',
-          name: 'Royal Paneer Butter Masala Thali',
-          description: 'Paneer butter masala, dal makhani, jeera rice, 2 naan & sweet',
-          externalCategoryName: 'Indian Combos & Thalis',
-          dietLabel: 'VEG',
-          basePriceMinor: 27900,
-          discountedPriceMinor: 25900,
-          packagingChargeMinor: 2000,
-          deliveryChargeMinor: 3500,
-          platformFeeMinor: 800,
-          taxBps: 500,
-          available: true,
-          prepTimeMinutes: 20,
-          estimatedDeliveryMinutes: 34,
-          image: 'https://images.unsplash.com/photo-1546833999-b9f581a1996d?w=600',
-          offerText: 'Free delivery above ₹399 (Demo)',
-        },
-        {
-          externalFoodItemId: 'ext_m_dosa_1',
-          externalRestaurantId: 'ext_ord_dat_1',
-          externalBranchId: 'ext_ord_dat_1_b1',
-          name: 'Special Bundelkhand Sattvik Thali',
-          description: 'Pure veg seasonal sabzi, dal tadka, 4 phulka, rice, raita & sweet',
-          externalCategoryName: 'Traditional Veg Meals',
-          dietLabel: 'VEG',
-          basePriceMinor: 19900,
-          discountedPriceMinor: 18500,
-          packagingChargeMinor: 1000,
-          deliveryChargeMinor: 2000,
-          platformFeeMinor: 500,
-          taxBps: 500,
-          available: true,
-          prepTimeMinutes: 15,
-          estimatedDeliveryMinutes: 25,
-          image: 'https://images.unsplash.com/photo-1626777552726-4a6b54c97e46?w=600',
-        },
-      ],
+      profile: STANDARD_REST_PROFILE,
     })
   );
 
-  // 3. Demo Regional Food Marketplace (Malwa / MP Central — Model B)
-  adapterRegistry.set(
-    'demo_regional_marketplace',
-    makeSandboxAdapter({
-      manifest: {
-        adapterKey: 'demo_regional_marketplace',
-        displayName: 'Malwa Regional Food Marketplace (Demo Sandbox)',
-        isSandbox: true,
-        supportedOperations: FULL_OPS.filter((o) => o !== 'retrieveRefundStatus'),
-        supportedCapabilities: [
-          'RESTAURANT_SYNC',
-          'MENU_SYNC',
-          'FOOD_ITEM_SYNC',
-          'PRICE_SYNC',
-          'AVAILABILITY_SYNC',
-          'LOCATION_SYNC',
-          'ORDER_PLACEMENT',
-          'ORDER_CANCELLATION',
-          'PAYMENT_VERIFICATION',
-          'DELIVERY_TRACKING',
-        ],
-        supportedOrderingModels: ['INTEGRATED_EXTERNAL'],
-        defaultDeliveryOwner: 'EXTERNAL_PLATFORM',
-        providesLiveGps: false, // Demonstrates honest tracking without fabricating GPS
-        description: 'Simulated regional food marketplace serving Indore, Bhopal, Ujjain, and Gwalior.',
-      },
-      restaurants: [
-        {
-          externalRestaurantId: 'reg_ind_1',
-          externalBranchId: 'reg_ind_1_b1',
-          name: 'Chappan Bhog Kitchen',
-          branchName: '56 Dukan, Indore',
-          verifiedBusinessId: 'FSSAI-21423990007711',
-          address: 'Shop 9, 56 Dukan Street, New Palasia, Indore',
-          cityName: 'Indore',
-          pinCode: '452001',
-          lat: 22.7244,
-          lng: 75.8839,
-          cuisines: ['Street Food', 'Snacks', 'Desserts'],
-          pureVeg: true,
-          rating: 4.7,
-          hoursLabel: '08:00 AM – 11:00 PM',
-          logo: 'https://images.unsplash.com/photo-1601050690597-df0568f70950?w=240',
-          coverImage: 'https://images.unsplash.com/photo-1601050690597-df0568f70950?w=900',
-        },
-        {
-          externalRestaurantId: 'reg_bho_1',
-          externalBranchId: 'reg_bho_1_b1',
-          name: 'Bhopal Lakeview Kebab & Biryani',
-          branchName: 'MP Nagar Zone 1, Bhopal',
-          verifiedBusinessId: 'FSSAI-21423880004412',
-          address: 'Plot 22, MP Nagar Zone 1, Bhopal',
-          cityName: 'Bhopal',
-          pinCode: '462011',
-          lat: 23.2332,
-          lng: 77.4343,
-          cuisines: ['Biryani', 'North Indian'],
-          pureVeg: false,
-          rating: 4.5,
-          hoursLabel: '11:30 AM – 11:30 PM',
-          logo: 'https://images.unsplash.com/photo-1563379091339-03b21ab4a4f8?w=240',
-          coverImage: 'https://images.unsplash.com/photo-1563379091339-03b21ab4a4f8?w=900',
-        },
-      ],
-      menuItems: [
-        {
-          externalFoodItemId: 'reg_m_poha',
-          externalRestaurantId: 'reg_ind_1',
-          externalBranchId: 'reg_ind_1_b1',
-          name: 'Indori Poha & Jalebi Combo',
-          description: 'Steamed poha topped with Ratlami sev, jeeravan & hot crispy kesar jalebi',
-          externalCategoryName: 'Morning Nashta',
-          dietLabel: 'VEG',
-          basePriceMinor: 12000,
-          discountedPriceMinor: 10900,
-          packagingChargeMinor: 1000,
-          deliveryChargeMinor: 2500,
-          platformFeeMinor: 400,
-          taxBps: 500,
-          available: true,
-          prepTimeMinutes: 10,
-          estimatedDeliveryMinutes: 22,
-          image: 'https://images.unsplash.com/photo-1601050690597-df0568f70950?w=600',
-        },
-      ],
-    })
-  );
-
-  // 4. Demo Restaurant Chain API (National Metro Chain — Model C)
-  adapterRegistry.set(
-    'demo_restaurant_chain',
-    makeSandboxAdapter({
-      manifest: {
-        adapterKey: 'demo_restaurant_chain',
-        displayName: 'Multi-City Restaurant Chain API (Demo Sandbox)',
-        isSandbox: true,
-        supportedOperations: POS_OPS,
-        supportedCapabilities: [
-          'RESTAURANT_SYNC',
-          'MENU_SYNC',
-          'FOOD_ITEM_SYNC',
-          'PRICE_SYNC',
-          'AVAILABILITY_SYNC',
-          'ORDER_PLACEMENT',
-          'ORDER_CANCELLATION',
-          'SETTLEMENT_RECONCILIATION',
-        ],
-        supportedOrderingModels: ['RESTAURANT_WEBSITE'],
-        defaultDeliveryOwner: 'RESTAURANT',
-        providesLiveGps: false,
-        description: 'Simulated multi-branch restaurant chain API covering Delhi NCR, Mumbai, Bengaluru, Hyderabad, Pune.',
-      },
-      restaurants: [
-        {
-          externalRestaurantId: 'chain_del_1',
-          externalBranchId: 'chain_del_cp',
-          name: 'Dakshin Express Chain',
-          branchName: 'Connaught Place, Delhi NCR',
-          verifiedBusinessId: 'FSSAI-10023011008811',
-          address: 'Block M-18, Connaught Place, New Delhi',
-          cityName: 'Delhi NCR',
-          pinCode: '110001',
-          lat: 28.6315,
-          lng: 77.2167,
-          cuisines: ['South Indian', 'Breakfast', 'Beverages'],
-          pureVeg: true,
-          rating: 4.6,
-          hoursLabel: '07:30 AM – 11:00 PM',
-          logo: 'https://images.unsplash.com/photo-1668236543090-82eba5ee5976?w=240',
-          coverImage: 'https://images.unsplash.com/photo-1668236543090-82eba5ee5976?w=900',
-        },
-        {
-          externalRestaurantId: 'chain_blr_1',
-          externalBranchId: 'chain_blr_ind',
-          name: 'Dakshin Express Chain',
-          branchName: 'Indiranagar, Bengaluru',
-          verifiedBusinessId: 'FSSAI-10023011008812',
-          address: '100 Feet Road, Indiranagar, Bengaluru',
-          cityName: 'Bengaluru',
-          pinCode: '560038',
-          lat: 12.9784,
-          lng: 77.6408,
-          cuisines: ['South Indian', 'Breakfast', 'Beverages'],
-          pureVeg: true,
-          rating: 4.7,
-          hoursLabel: '07:00 AM – 11:00 PM',
-          logo: 'https://images.unsplash.com/photo-1668236543090-82eba5ee5976?w=240',
-          coverImage: 'https://images.unsplash.com/photo-1668236543090-82eba5ee5976?w=900',
-        },
-      ],
-      menuItems: [
-        {
-          externalFoodItemId: 'chain_m_dosa',
-          externalRestaurantId: 'chain_del_1',
-          externalBranchId: 'chain_del_cp',
-          name: 'Ghee Podi Masala Dosa & Filter Coffee',
-          description: 'Crispy roasted dosa with spiced podi, sambar, 3 chutneys & brass filter coffee',
-          externalCategoryName: 'Dosa & Idli Specials',
-          dietLabel: 'VEG',
-          basePriceMinor: 22000,
-          discountedPriceMinor: 19900,
-          packagingChargeMinor: 1500,
-          deliveryChargeMinor: 2500,
-          platformFeeMinor: 0,
-          taxBps: 500,
-          available: true,
-          prepTimeMinutes: 14,
-          estimatedDeliveryMinutes: 26,
-          image: 'https://images.unsplash.com/photo-1668236543090-82eba5ee5976?w=600',
-        },
-      ],
-    })
-  );
-
-  // 5. Demo Restaurant POS API (Model C — Direct Restaurant POS Sync)
-  adapterRegistry.set(
-    'demo_restaurant_pos',
-    makeSandboxAdapter({
-      manifest: {
-        adapterKey: 'demo_restaurant_pos',
-        displayName: 'Restaurant POS / KOT API (Demo Sandbox)',
-        isSandbox: true,
-        supportedOperations: POS_OPS,
-        supportedCapabilities: [
-          'RESTAURANT_SYNC',
-          'MENU_SYNC',
-          'FOOD_ITEM_SYNC',
-          'PRICE_SYNC',
-          'AVAILABILITY_SYNC',
-          'ORDER_PLACEMENT',
-          'ORDER_CANCELLATION',
-          'SETTLEMENT_RECONCILIATION',
-        ],
-        supportedOrderingModels: ['RESTAURANT_WEBSITE'],
-        defaultDeliveryOwner: 'RASVIYO',
-        providesLiveGps: false,
-        description: 'Simulated restaurant POS connector injecting orders directly into kitchen KOT and syncing stock.',
-      },
-      restaurants: [
-        {
-          externalRestaurantId: 'pos_gwl_1',
-          externalBranchId: 'pos_gwl_1_b1',
-          name: 'Gwalior Zaika Kitchen',
-          branchName: 'City Centre POS Terminal',
-          verifiedBusinessId: 'FSSAI-21423110004821',
-          address: 'Shop 12, City Centre Main Road, Gwalior',
-          cityName: 'Gwalior',
-          pinCode: '474011',
-          lat: 26.2124,
-          lng: 78.1772,
-          cuisines: ['North Indian', 'Biryani', 'Thali'],
-          pureVeg: false,
-          rating: 4.5,
-          hoursLabel: '11:00 AM – 11:00 PM',
-          logo: 'https://images.unsplash.com/photo-1585937421612-70a008356fbe?w=240',
-          coverImage: 'https://images.unsplash.com/photo-1585937421612-70a008356fbe?w=900',
-        },
-      ],
-      menuItems: [
-        {
-          externalFoodItemId: 'pos_m_biryani',
-          externalRestaurantId: 'pos_gwl_1',
-          externalBranchId: 'pos_gwl_1_b1',
-          name: 'Hyderabadi Dum Chicken Biryani',
-          description: 'Slow-cooked saffron basmati rice layered with marinated chicken & mirchi salan',
-          externalCategoryName: 'Dum Biryanis',
-          dietLabel: 'NON_VEG',
-          basePriceMinor: 31000,
-          discountedPriceMinor: 28900,
-          packagingChargeMinor: 1500,
-          deliveryChargeMinor: 2500,
-          platformFeeMinor: 0,
-          taxBps: 500,
-          available: true,
-          prepTimeMinutes: 20,
-          estimatedDeliveryMinutes: 30,
-          image: 'https://images.unsplash.com/photo-1563379091339-03b21ab4a4f8?w=600',
-          offerText: 'Zero platform fee via Direct POS',
-        },
-      ],
-    })
-  );
-
-  // 6. Demo Referral-Only Platform (Model D — Explicitly does NOT support createOrder)
-  adapterRegistry.set(
-    'demo_referral_platform',
-    makeSandboxAdapter({
-      manifest: {
-        adapterKey: 'demo_referral_platform',
-        displayName: 'Referral-Only Food Discovery Feed (Demo Sandbox)',
-        isSandbox: true,
-        supportedOperations: REFERRAL_ONLY_OPS,
-        supportedCapabilities: [
-          'RESTAURANT_SYNC',
-          'MENU_SYNC',
-          'FOOD_ITEM_SYNC',
-          'PRICE_SYNC',
-          'AVAILABILITY_SYNC',
-          'LOCATION_SYNC',
-          'EXTERNAL_CHECKOUT',
-          'REFERRAL_REDIRECTION',
-        ],
-        supportedOrderingModels: ['REFERRAL_EXTERNAL'],
-        defaultDeliveryOwner: 'EXTERNAL_PLATFORM',
-        providesLiveGps: false,
-        description:
-          'Simulated referral/affiliate catalog integration where direct ordering APIs are unavailable and customers continue to external checkout.',
-      },
-      restaurants: [
-        {
-          externalRestaurantId: 'ref_gwl_1',
-          externalBranchId: 'ref_gwl_1_b1',
-          name: 'Gwalior Zaika Kitchen',
-          branchName: 'City Centre Listing',
-          verifiedBusinessId: 'FSSAI-21423110004821',
-          address: 'Shop 12, City Centre Main Road, Gwalior',
-          cityName: 'Gwalior',
-          pinCode: '474011',
-          lat: 26.2124,
-          lng: 78.1772,
-          cuisines: ['North Indian', 'Biryani', 'Thali'],
-          pureVeg: false,
-          rating: 4.5,
-          hoursLabel: '11:00 AM – 11:00 PM',
-          logo: 'https://images.unsplash.com/photo-1585937421612-70a008356fbe?w=240',
-          coverImage: 'https://images.unsplash.com/photo-1585937421612-70a008356fbe?w=900',
-        },
-      ],
-      menuItems: [
-        {
-          externalFoodItemId: 'ref_m_thali',
-          externalRestaurantId: 'ref_gwl_1',
-          externalBranchId: 'ref_gwl_1_b1',
-          name: 'Royal Paneer Butter Masala Thali',
-          description: 'Referral listing — final payable price confirmed on partner checkout',
-          externalCategoryName: 'Thalis & Combos',
-          dietLabel: 'VEG',
-          basePriceMinor: 27500,
-          discountedPriceMinor: 25500,
-          packagingChargeMinor: 2000,
-          deliveryChargeMinor: 3900,
-          platformFeeMinor: 1000,
-          taxBps: 500,
-          available: true,
-          prepTimeMinutes: 20,
-          estimatedDeliveryMinutes: 38,
-          image: 'https://images.unsplash.com/photo-1546833999-b9f581a1996d?w=600',
-          offerText: 'External checkout partner offer (final price on partner site)',
-          referralCheckoutUrl: 'https://partner-checkout.example.com/gwalior-zaika?ref=rasviyo',
-        },
-      ],
-    })
-  );
-
-  // 7. ONDC Network Adapter (Model E — Pending live registry authorization, sandbox protocol ready)
+  // 4. ONDC Beckn Protocol F&B Adapter (Live HTTP)
   adapterRegistry.set(
     'ondc_beckn_adapter',
-    makeSandboxAdapter({
+    createLiveHttpAdapter({
       manifest: {
         adapterKey: 'ondc_beckn_adapter',
-        displayName: 'ONDC / Beckn Protocol Network Adapter (Sandbox Ready)',
-        isSandbox: true,
+        displayName: 'ONDC Beckn F&B Buyer NP (Live HTTPS)',
+        isSandbox: false,
         supportedOperations: FULL_OPS,
         supportedCapabilities: [
           'RESTAURANT_SYNC',
@@ -1016,28 +1626,26 @@ function registerDefaultAdapters() {
           'ORDER_PLACEMENT',
           'ORDER_CANCELLATION',
           'PAYMENT_VERIFICATION',
-          'REFUND_PROCESSING',
           'DELIVERY_TRACKING',
           'SETTLEMENT_RECONCILIATION',
         ],
         supportedOrderingModels: ['ONDC'],
         defaultDeliveryOwner: 'EXTERNAL_PLATFORM',
-        providesLiveGps: false,
-        description: 'ONDC Beckn F&B (ONDC:RET11) buyer-app integration adapter. Requires ONDC registry keys for production.',
+        providesLiveGps: true,
+        description: 'Live ONDC Beckn protocol connector for RET11 F&B Seller NPs.',
       },
-      restaurants: [],
-      menuItems: [],
+      profile: ONDC_BECKN_PROFILE,
     })
   );
 
-  // 8. Custom Third-Party REST Webhook Adapter (Generic extensible adapter)
+  // 5. Petpooja / Restaurant POS & KOT Adapter (Live HTTP)
   adapterRegistry.set(
-    'custom_rest_adapter',
-    makeSandboxAdapter({
+    'petpooja_pos_adapter',
+    createLiveHttpAdapter({
       manifest: {
-        adapterKey: 'custom_rest_adapter',
-        displayName: 'Custom Third-Party REST / Webhook Adapter',
-        isSandbox: true,
+        adapterKey: 'petpooja_pos_adapter',
+        displayName: 'Restaurant POS / KOT API (Live HTTPS)',
+        isSandbox: false,
         supportedOperations: POS_OPS,
         supportedCapabilities: [
           'RESTAURANT_SYNC',
@@ -1047,22 +1655,85 @@ function registerDefaultAdapters() {
           'AVAILABILITY_SYNC',
           'ORDER_PLACEMENT',
           'ORDER_CANCELLATION',
+          'SETTLEMENT_RECONCILIATION',
         ],
-        supportedOrderingModels: ['RESTAURANT_WEBSITE', 'INTEGRATED_EXTERNAL'],
+        supportedOrderingModels: ['DIRECT', 'RESTAURANT_WEBSITE'],
         defaultDeliveryOwner: 'RESTAURANT',
         providesLiveGps: false,
-        description: 'Configurable adapter for custom restaurant websites, cloud kitchens, hotel dining APIs, and ERP systems.',
+        description: 'Live POS connector for Petpooja, UrbanPiper, and restaurant KOT/menu APIs.',
       },
-      restaurants: [],
-      menuItems: [],
+      profile: POS_PROFILE,
     })
   );
+
+  // 6. Generic Production REST / Webhook Partner Adapter (Live HTTP)
+  const customRest = createLiveHttpAdapter({
+    manifest: {
+      adapterKey: 'custom_rest_adapter',
+      displayName: 'Custom Partner REST / Webhook API (Live HTTPS)',
+      isSandbox: false,
+      supportedOperations: FULL_OPS,
+      supportedCapabilities: [
+        'RESTAURANT_SYNC',
+        'MENU_SYNC',
+        'FOOD_ITEM_SYNC',
+        'PRICE_SYNC',
+        'AVAILABILITY_SYNC',
+        'LOCATION_SYNC',
+        'ORDER_PLACEMENT',
+        'ORDER_CANCELLATION',
+        'PAYMENT_VERIFICATION',
+        'DELIVERY_TRACKING',
+        'SETTLEMENT_RECONCILIATION',
+      ],
+      supportedOrderingModels: ['RESTAURANT_WEBSITE', 'INTEGRATED_EXTERNAL', 'REFERRAL_EXTERNAL'],
+      defaultDeliveryOwner: 'RESTAURANT',
+      providesLiveGps: false,
+      description: 'Live HTTPS REST/Webhook adapter with configurable endpoint paths and field mappings.',
+    },
+    profile: STANDARD_REST_PROFILE,
+  });
+  adapterRegistry.set('custom_rest_adapter', customRest);
+
+  // 7. Referral / Affiliate Catalog Feed Adapter (Live HTTP, no direct order placement)
+  const referralHttp = createLiveHttpAdapter({
+    manifest: {
+      adapterKey: 'referral_catalog_adapter',
+      displayName: 'Partner Referral / Affiliate Feed (Live HTTPS)',
+      isSandbox: false,
+      supportedOperations: REFERRAL_ONLY_OPS,
+      supportedCapabilities: [
+        'RESTAURANT_SYNC',
+        'MENU_SYNC',
+        'FOOD_ITEM_SYNC',
+        'PRICE_SYNC',
+        'AVAILABILITY_SYNC',
+        'LOCATION_SYNC',
+      ],
+      supportedOrderingModels: ['REFERRAL_EXTERNAL'],
+      defaultDeliveryOwner: 'EXTERNAL_PLATFORM',
+      providesLiveGps: false,
+      description: 'Live HTTPS catalog & price feed for referral/external-checkout partners.',
+    },
+    profile: STANDARD_REST_PROFILE,
+  });
+  adapterRegistry.set('referral_catalog_adapter', referralHttp);
 }
 
 registerDefaultAdapters();
 
+// Map any legacy adapter keys on existing DB records directly to live HTTP adapters
+const LEGACY_ADAPTER_ALIASES: Record<string, string> = {
+  demo_external_ordering: 'custom_rest_adapter',
+  demo_regional_marketplace: 'custom_rest_adapter',
+  demo_restaurant_chain: 'custom_rest_adapter',
+  demo_pos_adapter: 'petpooja_pos_adapter',
+  demo_referral_aggregator: 'referral_catalog_adapter',
+};
+
 export function getAdapter(adapterKey: string): PlatformAdapter {
-  return adapterRegistry.get(adapterKey) ?? adapterRegistry.get('custom_rest_adapter')!;
+  const resolved = LEGACY_ADAPTER_ALIASES[adapterKey] ?? adapterKey;
+  return adapterRegistry.get(resolved) ?? adapterRegistry.get('custom_rest_adapter')!;
 }
 
 export function listAdapterManifests(): AdapterCapabilityManifest[] {
@@ -1070,7 +1741,7 @@ export function listAdapterManifests(): AdapterCapabilityManifest[] {
 }
 
 /**
- * Available Integrations catalog (Screen 3) — production-ready partner connectors.
+ * Available Integrations catalog (Screen 3) — 100% live production HTTPS partner connectors.
  */
 export const AVAILABLE_INTEGRATION_TEMPLATES: AvailableIntegrationTemplate[] = [
   {
@@ -1078,7 +1749,7 @@ export const AVAILABLE_INTEGRATION_TEMPLATES: AvailableIntegrationTemplate[] = [
     name: 'Swiggy Partner API',
     logo: 'SW',
     category: 'AGGREGATOR_MARKETPLACE',
-    adapterKey: 'demo_external_ordering',
+    adapterKey: 'swiggy_partner_api',
     authorizationStatus: 'AUTHORIZED',
     isSandbox: false,
     supportedOrderingModels: ['INTEGRATED_EXTERNAL', 'REFERRAL_EXTERNAL'],
@@ -1095,8 +1766,8 @@ export const AVAILABLE_INTEGRATION_TEMPLATES: AvailableIntegrationTemplate[] = [
       'DELIVERY_TRACKING',
       'SETTLEMENT_RECONCILIATION',
     ],
-    description: 'Connect Swiggy partner catalog, live menus, item pricing, availability, and order routing.',
-    commercialNote: 'Ready for live partner API key or OAuth2 credentials with full catalog & order sync.',
+    description: 'Live Swiggy Partner API integration for real-time restaurants, menus, pricing, availability, and orders.',
+    commercialNote: 'Configure your live Swiggy Partner API Base URL and OAuth2/API Key credentials to sync.',
     defaultBaseUrl: 'https://partner-api.swiggy.com/v1',
   },
   {
@@ -1104,7 +1775,7 @@ export const AVAILABLE_INTEGRATION_TEMPLATES: AvailableIntegrationTemplate[] = [
     name: 'Zomato Partner API',
     logo: 'ZM',
     category: 'AGGREGATOR_MARKETPLACE',
-    adapterKey: 'demo_external_ordering',
+    adapterKey: 'zomato_partner_api',
     authorizationStatus: 'AUTHORIZED',
     isSandbox: false,
     supportedOrderingModels: ['INTEGRATED_EXTERNAL', 'REFERRAL_EXTERNAL'],
@@ -1121,8 +1792,8 @@ export const AVAILABLE_INTEGRATION_TEMPLATES: AvailableIntegrationTemplate[] = [
       'DELIVERY_TRACKING',
       'SETTLEMENT_RECONCILIATION',
     ],
-    description: 'Connect Zomato partner restaurants, full menu sync, pricing updates, and order lifecycle.',
-    commercialNote: 'Ready for live partner API key or OAuth2 credentials with full catalog & order sync.',
+    description: 'Live Zomato Partner API integration for real-time restaurants, menus, pricing, and order lifecycle.',
+    commercialNote: 'Configure your live Zomato Partner API Base URL and OAuth2/API Key credentials to sync.',
     defaultBaseUrl: 'https://partner-api.zomato.com/v1',
   },
   {
@@ -1144,23 +1815,22 @@ export const AVAILABLE_INTEGRATION_TEMPLATES: AvailableIntegrationTemplate[] = [
       'ORDER_PLACEMENT',
       'ORDER_CANCELLATION',
       'PAYMENT_VERIFICATION',
-      'REFUND_PROCESSING',
       'DELIVERY_TRACKING',
       'SETTLEMENT_RECONCILIATION',
     ],
-    description: 'Open Network for Digital Commerce (Beckn protocol) F&B network participant integration.',
-    commercialNote: 'Supports ONDC subscriber ID & Ed25519 signing keys for full Beckn catalog & order sync.',
-    defaultBaseUrl: 'https://gateway.proteantech.in/beckn/v1',
+    description: 'Live ONDC Beckn protocol integration connecting Buyer NP with RET11 F&B Seller NPs.',
+    commercialNote: 'Configure your ONDC Buyer NP Gateway URL and signing credentials.',
+    defaultBaseUrl: 'https://ondc-gateway.rasviyo.in/v1',
   },
   {
     code: 'PETPOOJA_POS',
     name: 'Petpooja Restaurant POS',
     logo: 'PP',
     category: 'POS_SYSTEM',
-    adapterKey: 'demo_restaurant_pos',
+    adapterKey: 'petpooja_pos_adapter',
     authorizationStatus: 'AUTHORIZED',
     isSandbox: false,
-    supportedOrderingModels: ['RESTAURANT_WEBSITE'],
+    supportedOrderingModels: ['DIRECT', 'RESTAURANT_WEBSITE'],
     defaultCapabilities: [
       'RESTAURANT_SYNC',
       'MENU_SYNC',
@@ -1171,8 +1841,8 @@ export const AVAILABLE_INTEGRATION_TEMPLATES: AvailableIntegrationTemplate[] = [
       'ORDER_CANCELLATION',
       'SETTLEMENT_RECONCILIATION',
     ],
-    description: 'Official restaurant POS menu push, stock toggle, and KOT order injection connector.',
-    commercialNote: 'Connect merchant API key & outlet mapping token for real-time POS sync.',
+    description: 'Live Petpooja POS menu sync, real-time item stock toggles, and automated KOT order injection.',
+    commercialNote: 'Configure your Petpooja App Key, App Secret, and Access Token.',
     defaultBaseUrl: 'https://api.petpooja.com/v1',
   },
   {
@@ -1193,16 +1863,16 @@ export const AVAILABLE_INTEGRATION_TEMPLATES: AvailableIntegrationTemplate[] = [
       'ORDER_PLACEMENT',
       'ORDER_CANCELLATION',
     ],
-    description: 'Connect any independent restaurant website or brand ordering portal via REST/webhook plugin.',
-    commercialNote: 'Supports WooCommerce, Shopify, or custom HTTPS REST APIs with encrypted vault storage.',
-    defaultBaseUrl: 'https://api.rasviyo.in/partner/v1',
+    description: 'Live REST API connector for any restaurant website or brand commerce storefront.',
+    commercialNote: 'Provide the restaurant API Base URL and API Key / Bearer token.',
+    defaultBaseUrl: 'https://api.restaurant-partner.in/v1',
   },
   {
     code: 'CLOUD_KITCHEN_HUB',
     name: 'Cloud Kitchen & Multi-Brand ERP',
     logo: 'CK',
     category: 'CLOUD_KITCHEN',
-    adapterKey: 'demo_restaurant_chain',
+    adapterKey: 'custom_rest_adapter',
     authorizationStatus: 'AUTHORIZED',
     isSandbox: false,
     supportedOrderingModels: ['RESTAURANT_WEBSITE', 'INTEGRATED_EXTERNAL'],
@@ -1216,9 +1886,9 @@ export const AVAILABLE_INTEGRATION_TEMPLATES: AvailableIntegrationTemplate[] = [
       'ORDER_CANCELLATION',
       'SETTLEMENT_RECONCILIATION',
     ],
-    description: 'Multi-brand cloud kitchen ERP integration for centralized menu, inventory, and batch settlement.',
-    commercialNote: 'Supports multi-outlet ERP credentials with automated catalog and inventory sync.',
-    defaultBaseUrl: 'https://erp.cloudkitchen.in/v2',
+    description: 'Live multi-brand cloud kitchen ERP sync for central kitchens and virtual food brands.',
+    commercialNote: 'Provide the ERP HTTPS endpoint and live API credentials.',
+    defaultBaseUrl: 'https://api.cloudkitchen-partner.in/v1',
   },
   {
     code: 'HOTEL_DINING_PMS',
@@ -1228,16 +1898,23 @@ export const AVAILABLE_INTEGRATION_TEMPLATES: AvailableIntegrationTemplate[] = [
     adapterKey: 'custom_rest_adapter',
     authorizationStatus: 'AUTHORIZED',
     isSandbox: false,
-    supportedOrderingModels: ['RESTAURANT_WEBSITE'],
-    defaultCapabilities: ['RESTAURANT_SYNC', 'MENU_SYNC', 'FOOD_ITEM_SYNC', 'PRICE_SYNC', 'AVAILABILITY_SYNC', 'ORDER_PLACEMENT'],
-    description: 'Connect hotel F&B outlets and QR ordering portals into Rasviyo discovery and pickup/delivery.',
-    commercialNote: 'Full property F&B menu, availability, and order routing via HTTPS REST.',
-    defaultBaseUrl: 'https://fnb.hotelgroup.in/api/v1',
+    supportedOrderingModels: ['DIRECT', 'RESTAURANT_WEBSITE'],
+    defaultCapabilities: [
+      'RESTAURANT_SYNC',
+      'MENU_SYNC',
+      'FOOD_ITEM_SYNC',
+      'PRICE_SYNC',
+      'AVAILABILITY_SYNC',
+      'ORDER_PLACEMENT',
+    ],
+    description: 'Live hotel F&B PMS connector for restaurant menus, table reservations, and in-room dining.',
+    commercialNote: 'Provide the hotel PMS API endpoint and live credentials.',
+    defaultBaseUrl: 'https://pms.hotel-dining-partner.in/v1',
   },
   {
     code: 'RASVIYO_POS_QR',
-    name: 'Rasviyo POS & QR Ordering Portal',
-    logo: 'RS',
+    name: 'Rasviyo Direct POS & QR Ordering',
+    logo: 'QR',
     category: 'QR_ORDERING',
     adapterKey: 'direct_rasviyo',
     authorizationStatus: 'AUTHORIZED',
@@ -1253,13 +1930,10 @@ export const AVAILABLE_INTEGRATION_TEMPLATES: AvailableIntegrationTemplate[] = [
       'ORDER_PLACEMENT',
       'ORDER_CANCELLATION',
       'PAYMENT_VERIFICATION',
-      'REFUND_PROCESSING',
       'DELIVERY_TRACKING',
-      'CUSTOMER_SUPPORT',
-      'SETTLEMENT_RECONCILIATION',
     ],
-    description: 'First-party Rasviyo Restaurant Management, POS, and Table QR ordering connector.',
-    commercialNote: 'Native first-party module — immediately ready for live restaurant onboarding.',
-    defaultBaseUrl: 'https://pos.rasviyo.in/api/v1',
+    description: 'Native Rasviyo direct marketplace synced live from Rasviyo database records.',
+    commercialNote: 'Zero external credentials needed — runs directly on Rasviyo live database.',
+    defaultBaseUrl: 'https://api.rasviyo.in/api/v1',
   },
 ];

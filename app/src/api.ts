@@ -31,6 +31,10 @@ export function setApiAuth(token: string | null, userId?: string) {
   if (userId) demoUserId = userId;
 }
 
+export function getApiAuthState() {
+  return { token: authToken, demoUserId };
+}
+
 export function createIdempotencyKey(prefix = 'kk') {
   return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
 }
@@ -44,12 +48,11 @@ export async function apiRequest<T>(
     asDemoUser?: string;
   }
 ): Promise<T> {
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-    'x-demo-user-id': options?.asDemoUser ?? demoUserId,
-  };
-  if (authToken && !options?.asDemoUser) {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (authToken) {
     headers.Authorization = `Bearer ${authToken}`;
+  } else {
+    headers['x-demo-user-id'] = options?.asDemoUser ?? demoUserId;
   }
   if (options?.idempotencyKey) {
     headers['Idempotency-Key'] = options.idempotencyKey;
