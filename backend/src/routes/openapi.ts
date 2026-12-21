@@ -252,6 +252,101 @@ export const OPENAPI_SPEC = {
         responses: { '200': { description: 'Delivery tracking status & timeline' } },
       },
     },
+    '/admin/connect/discover': {
+      post: {
+        tags: ['Rasviyo Connect — Universal Website Engine'],
+        summary: 'Auto-detect compatible Rasviyo Connect SDK or Multi-Tenant Hub via /.well-known/rasviyo-connect.json',
+        security: [{ BearerAuth: [] }],
+        responses: { '200': { description: 'Compatibility & capability detection result' } },
+      },
+    },
+    '/admin/connect/websites': {
+      get: {
+        tags: ['Rasviyo Connect — Universal Website Engine'],
+        summary: 'List connected restaurant websites (paginated for 100+ -> 1,000+ scale)',
+        security: [{ BearerAuth: [] }],
+        responses: { '200': { description: 'Connected websites list' } },
+      },
+      post: {
+        tags: ['Rasviyo Connect — Universal Website Engine'],
+        summary: 'Authorize & register a restaurant website connection with AES-256-GCM encrypted credentials',
+        security: [{ BearerAuth: [] }],
+        responses: { '201': { description: 'Website authorized and registered' } },
+      },
+    },
+    '/admin/connect/websites/{id}/sync': {
+      post: {
+        tags: ['Rasviyo Connect — Universal Website Engine'],
+        summary: 'Synchronize restaurants, branches, hours, categories, items, images, prices, variants, add-ons, stock, offers & geo PIN codes',
+        security: [{ BearerAuth: [] }],
+        responses: { '200': { description: 'Sync summary and job record' } },
+      },
+    },
+    '/admin/connect/websites/{id}/test': {
+      post: {
+        tags: ['Rasviyo Connect — Universal Website Engine'],
+        summary: 'Run signed live health and authoritative quote smoke test before publishing',
+        security: [{ BearerAuth: [] }],
+        responses: { '200': { description: 'Integration test verification result' } },
+      },
+    },
+    '/admin/connect/websites/{id}/publish': {
+      post: {
+        tags: ['Rasviyo Connect — Universal Website Engine'],
+        summary: 'Publish or pause a connected restaurant website across Rasviyo Web & Mobile App',
+        security: [{ BearerAuth: [] }],
+        responses: { '200': { description: 'Updated publication state' } },
+      },
+    },
+    '/admin/connect/ai/analyze-docs': {
+      post: {
+        tags: ['Rasviyo Connect — AI Onboarding & Diagnostics'],
+        summary: 'AI-assisted onboarding analyzer for authorized OpenAPI/API documentation',
+        security: [{ BearerAuth: [] }],
+        responses: { '200': { description: 'Endpoint recommendations, readiness score, and missing capabilities' } },
+      },
+    },
+    '/admin/connect/ai/suggest-mappings': {
+      post: {
+        tags: ['Rasviyo Connect — AI Onboarding & Diagnostics'],
+        summary: 'AI-assisted field mapping generator from sample restaurant JSON payloads',
+        security: [{ BearerAuth: [] }],
+        responses: { '200': { description: 'Canonical field mapping suggestions with confidence scores' } },
+      },
+    },
+    '/admin/connect/ai/diagnose-error': {
+      post: {
+        tags: ['Rasviyo Connect — AI Onboarding & Diagnostics'],
+        summary: 'AI-assisted synchronization and order error diagnosis',
+        security: [{ BearerAuth: [] }],
+        responses: { '200': { description: 'Root cause, severity, and actionable remediation steps' } },
+      },
+    },
+    '/connect/catalog': {
+      get: {
+        tags: ['Rasviyo Connect — Mobile & Web Unified Catalog'],
+        summary: 'Location-based unified food catalog across all published connected restaurant websites',
+        responses: { '200': { description: 'Paginated catalog with variants, add-ons, stock, hours & offers' } },
+      },
+    },
+    '/connect/orders': {
+      post: {
+        tags: ['Rasviyo Connect — Mobile & Web Unified Catalog'],
+        summary: 'Idempotent, live-verified order creation routed directly to Restaurant POS & Kitchen TV',
+        security: [{ BearerAuth: [] }],
+        responses: {
+          '201': { description: 'Order routed to restaurant with POS & KDS ticket references' },
+          '409': { description: 'STALE_PRICE or ITEM_UNAVAILABLE (catalog automatically refreshed)' },
+        },
+      },
+    },
+    '/connect/webhooks/{websiteId}': {
+      post: {
+        tags: ['Rasviyo Connect — Real-Time Webhooks'],
+        summary: 'HMAC-SHA256 signed real-time webhook receiver for price, stock, and order status sync',
+        responses: { '200': { description: 'Webhook processed' }, '401': { description: 'Invalid HMAC signature or replay window' } },
+      },
+    },
   },
 };
 

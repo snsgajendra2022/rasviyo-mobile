@@ -50,8 +50,10 @@ export default function Home() {
     <SafeAreaView style={s.safe}>
       <OfflineBanner />
       <ScrollView
+        style={{ flex: 1 }}
         contentContainerStyle={s.content}
         showsVerticalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
         refreshControl={<RefreshControl refreshing={loading} onRefresh={refreshAll} tintColor={colors.primary} />}
       >
         {/* Top Location Bar */}
@@ -161,7 +163,7 @@ export default function Home() {
 
         {/* Mood Chips */}
         <Text style={s.sectionTitle}>{t(locale, 'whatsYourMood')}</Text>
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.chips}>
+        <ScrollView horizontal nestedScrollEnabled showsHorizontalScrollIndicator={false} style={{ flexGrow: 0 }} contentContainerStyle={s.chips}>
           {MOODS.map((item) => (
             <Pressable
               key={item}

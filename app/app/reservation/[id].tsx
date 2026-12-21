@@ -80,7 +80,7 @@ export default function ReservationDetailScreen() {
         <Text style={s.title}>{t(locale, 'bookingHeading', { ref: resData.publicRef })}</Text>
       </View>
 
-      <ScrollView contentContainerStyle={s.body}>
+      <ScrollView style={{ flex: 1 }} contentContainerStyle={s.body}>
         <View style={s.card}>
           <View style={s.row}>
             <Text style={s.venue}>{resData.outletName}</Text>

@@ -90,7 +90,7 @@ export default function CheckoutScreen() {
         <Text style={s.title}>{t(locale, 'checkout')}</Text>
       </View>
 
-      <ScrollView contentContainerStyle={s.body}>
+      <ScrollView style={{ flex: 1 }} contentContainerStyle={s.body} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
         {/* Fulfillment Switch */}
         <View style={s.seg}>
           {(['DELIVERY', 'PICKUP'] as const).map((m) => (

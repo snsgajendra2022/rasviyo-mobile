@@ -127,22 +127,25 @@ export default function PartnerPortalScreen() {
       </View>
 
       {/* Outlet Switcher */}
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        style={s.outletScroll}
-        contentContainerStyle={s.outletBar}
-      >
-        {outlets.map((o) => (
-          <Pressable
-            key={o.id}
-            style={[s.chip, selectedOutletId === o.id && s.chipActive]}
-            onPress={() => setSelectedOutletId(o.id)}
-          >
-            <Text numberOfLines={1} style={[s.chipTxt, selectedOutletId === o.id && { color: '#fff' }]}>{o.name}</Text>
-          </Pressable>
-        ))}
-      </ScrollView>
+      <View style={s.outletWrap}>
+        <ScrollView
+          horizontal
+          nestedScrollEnabled
+          showsHorizontalScrollIndicator={false}
+          style={s.outletScroll}
+          contentContainerStyle={s.outletBar}
+        >
+          {outlets.map((o) => (
+            <Pressable
+              key={o.id}
+              style={[s.chip, selectedOutletId === o.id && s.chipActive]}
+              onPress={() => setSelectedOutletId(o.id)}
+            >
+              <Text numberOfLines={1} style={[s.chipTxt, selectedOutletId === o.id && { color: '#fff' }]}>{o.name}</Text>
+            </Pressable>
+          ))}
+        </ScrollView>
+      </View>
 
       {/* Tabs */}
       <View style={s.tabs}>
@@ -160,6 +163,7 @@ export default function PartnerPortalScreen() {
       </View>
 
       <ScrollView
+        style={{ flex: 1 }}
         contentContainerStyle={s.body}
         refreshControl={<RefreshControl refreshing={loading} onRefresh={load} tintColor={colors.primary} />}
       >
@@ -180,7 +184,7 @@ export default function PartnerPortalScreen() {
               <OrderStat label="Ready" value={orders.filter((o) => o.orderState === 'READY_FOR_PICKUP').length} tone="ready" />
             </View>
 
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.filterBar}>
+            <ScrollView horizontal nestedScrollEnabled showsHorizontalScrollIndicator={false} style={{ flexGrow: 0 }} contentContainerStyle={s.filterBar}>
               {([
                 ['ALL', 'All orders'], ['SUBMITTED', 'New'], ['ACCEPTED', 'Accepted'], ['PREPARING', 'Preparing'], ['READY_FOR_PICKUP', 'Ready'],
               ] as const).map(([key, label]) => (
@@ -303,8 +307,9 @@ const s = StyleSheet.create({
   back: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
   title: { fontSize: 22, fontWeight: '800', color: colors.ink },
   sub: { fontSize: 12, color: colors.inkSecondary, marginTop: 3 },
-  outletScroll: { flexGrow: 0, flexShrink: 0, marginBottom: 10 },
-  outletBar: { paddingHorizontal: 16, gap: 8, alignItems: 'center' },
+  outletWrap: { height: 48, flexGrow: 0, flexShrink: 0, marginBottom: 8, justifyContent: 'center' },
+  outletScroll: { flexGrow: 0, flexShrink: 0, height: 48, maxHeight: 48 },
+  outletBar: { paddingHorizontal: 16, gap: 8, alignItems: 'center', height: 48 },
   chip: {
     height: 36,
     paddingHorizontal: 14,

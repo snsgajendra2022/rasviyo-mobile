@@ -69,7 +69,7 @@ export default function Explore() {
         </View>
       </View>
 
-      <ScrollView contentContainerStyle={s.list}>
+      <ScrollView style={{ flex: 1 }} contentContainerStyle={s.list} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
         {tab === 'dishes'
           ? results.dishes.map((dish) => (
               <Pressable

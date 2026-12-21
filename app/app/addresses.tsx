@@ -56,7 +56,7 @@ export default function AddressesScreen() {
         <Text style={s.title}>{t(locale, 'deliveryAddresses')}</Text>
       </View>
 
-      <ScrollView contentContainerStyle={s.body}>
+      <ScrollView style={{ flex: 1 }} contentContainerStyle={s.body} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
         {addresses.map((addr) => {
           const isSelected = selectedAddress?.id === addr.id;
           return (

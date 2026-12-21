@@ -1,4 +1,4 @@
-export const API_BASE = `${process.env.EXPO_PUBLIC_API_URL ?? 'http://localhost:4000'}/api/v1`;
+export const API_BASE = `${process.env.EXPO_PUBLIC_API_URL ?? 'http://192.168.1.58:4000'}/api/v1`;
 
 export interface ApiErrorShape {
   code: string;

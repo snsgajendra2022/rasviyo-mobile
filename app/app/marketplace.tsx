@@ -166,7 +166,13 @@ export default function UniversalMarketplaceScreen() {
 
   return (
     <SafeAreaView style={s.safe}>
-      <ScrollView contentContainerStyle={s.content} showsVerticalScrollIndicator={false}>
+      <ScrollView
+        style={{ flex: 1 }}
+        contentContainerStyle={s.content}
+        showsVerticalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
+      >
         <View style={s.header}>
           <Pressable onPress={() => router.back()} style={s.backBtn}>
             <Ionicons name="arrow-back" size={22} color={colors.ink} />
@@ -194,7 +200,7 @@ export default function UniversalMarketplaceScreen() {
             </Pressable>
           </View>
 
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: 10 }}>
+          <ScrollView horizontal nestedScrollEnabled showsHorizontalScrollIndicator={false} style={{ marginTop: 10, flexGrow: 0 }}>
             {cities.slice(0, 12).map((c) => (
               <Pressable
                 key={c.id}
@@ -227,7 +233,7 @@ export default function UniversalMarketplaceScreen() {
 
         {/* Eligible Platform Filter Chips */}
         {discovery?.eligiblePlatforms?.length > 0 && (
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: 12 }}>
+          <ScrollView horizontal nestedScrollEnabled showsHorizontalScrollIndicator={false} style={{ marginTop: 12, flexGrow: 0 }}>
             <Pressable
               style={[s.chip, !selectedPlatformId && s.chipActive]}
               onPress={() => {
@@ -258,7 +264,7 @@ export default function UniversalMarketplaceScreen() {
 
         {/* Food Category Chips */}
         {categories.length > 0 && (
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: 8 }}>
+          <ScrollView horizontal nestedScrollEnabled showsHorizontalScrollIndicator={false} style={{ marginTop: 8, flexGrow: 0 }}>
             <Pressable
               style={[s.chip, !selectedCategoryId && s.chipActive]}
               onPress={() => {

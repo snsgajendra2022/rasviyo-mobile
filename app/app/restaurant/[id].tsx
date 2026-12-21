@@ -177,7 +177,7 @@ export default function RestaurantDetail() {
 
   return (
     <SafeAreaView style={s.safe}>
-      <ScrollView contentContainerStyle={{ paddingBottom: 150 }}>
+      <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: 150 }}>
         <View style={s.hero}>
           <Image source={{ uri: outlet.image }} style={s.heroImg} />
           <Pressable onPress={() => router.back()} style={s.backBtn} accessibilityLabel="Go back">

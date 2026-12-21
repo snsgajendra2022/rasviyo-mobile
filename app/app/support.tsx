@@ -62,7 +62,7 @@ export default function SupportScreen() {
         <Text style={s.title}>{t(locale, 'helpAndSupport')}</Text>
       </View>
 
-      <ScrollView contentContainerStyle={s.body}>
+      <ScrollView style={{ flex: 1 }} contentContainerStyle={s.body} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
         <View style={s.card}>
           <Text style={s.cardTitle}>{t(locale, 'raiseSupportTicket')}</Text>
           <View style={s.pills}>

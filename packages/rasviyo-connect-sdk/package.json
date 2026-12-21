@@ -1,0 +1,24 @@
+{
+  "name": "@rasviyo/connect-sdk",
+  "version": "1.0.0",
+  "description": "Universal restaurant website integration SDK for Rasviyo Connect (Node.js, Express, Next.js, Multi-Tenant Hubs)",
+  "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "typescript": "^5.7.2"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12"
+  }
+}

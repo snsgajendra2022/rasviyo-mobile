@@ -82,7 +82,7 @@ export default function CartScreen() {
         </View>
       </View>
 
-      <ScrollView contentContainerStyle={s.body}>
+      <ScrollView style={{ flex: 1 }} contentContainerStyle={s.body}>
         <View style={s.card}>
           {cart.lines.map((line) => (
             <View key={line.id} style={s.lineRow}>

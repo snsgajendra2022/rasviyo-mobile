@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { PrimaryButton } from '../src/components/Ui';
 import { useApp } from '../src/context/AppContext';
@@ -16,7 +16,12 @@ export default function Welcome() {
 
   return (
     <SafeAreaView style={s.safe}>
-      <View style={s.container}>
+      <ScrollView
+        style={s.scroll}
+        contentContainerStyle={s.container}
+        showsVerticalScrollIndicator={false}
+        bounces
+      >
         <View style={s.langRow}>
           <Pressable
             onPress={() => setLocale('en')}
@@ -54,7 +59,7 @@ export default function Welcome() {
             <Text style={s.secondaryText}>{t(locale, 'continueAsGuest')}</Text>
           </Pressable>
         </View>
-      </View>
+      </ScrollView>
     </SafeAreaView>
   );
 }
@@ -70,7 +75,8 @@ function Feature({ icon, text }: { icon: keyof typeof Ionicons.glyphMap; text: s
 
 const s = StyleSheet.create({
   safe: { flex: 1, backgroundColor: colors.canvas },
-  container: { flex: 1, padding: 20, justifyContent: 'space-between' },
+  scroll: { flex: 1 },
+  container: { flexGrow: 1, padding: 20, paddingBottom: 32, justifyContent: 'space-between', gap: 24 },
   langRow: { flexDirection: 'row', justifyContent: 'flex-end', gap: 8 },
   langBtn: {
     paddingHorizontal: 14,

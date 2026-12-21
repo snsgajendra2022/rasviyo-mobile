@@ -12,6 +12,8 @@
   };
 
   const SCREENS = [
+    // Rasviyo Connect — Universal Website Hub (100+ -> 1,000+ Websites)
+    { id: 'rasviyo-connect', num: 0, group: 'Rasviyo Connect (Websites)', title: 'Website Connection Hub (6-Step Wizard & AI)' },
     // Overview & Onboarding
     { id: 'dashboard', num: 1, group: 'Overview & Platforms', title: 'Integration Dashboard' },
     { id: 'connected', num: 2, group: 'Overview & Platforms', title: 'Connected Platforms' },

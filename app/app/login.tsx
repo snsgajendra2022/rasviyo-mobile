@@ -1,7 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import React, { useState } from 'react';
-import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { apiRequest } from '../src/api';
 import { PrimaryButton } from '../src/components/Ui';
@@ -145,7 +145,14 @@ export default function LoginScreen() {
         <Text style={s.title}>{t(locale, 'accountHeader', { brand: t(locale, 'brandName') })}</Text>
       </View>
 
-      <ScrollView contentContainerStyle={s.body}>
+      <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      <ScrollView
+        style={{ flex: 1 }}
+        contentContainerStyle={s.body}
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
+        showsVerticalScrollIndicator={false}
+      >
         <View style={s.tabs}>
           {(
             [
@@ -253,6 +260,7 @@ export default function LoginScreen() {
             </>
           ))}
       </ScrollView>
+      </KeyboardAvoidingView>
     </SafeAreaView>
   );
 }
@@ -262,7 +270,7 @@ const s = StyleSheet.create({
   head: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 16 },
   back: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
   title: { fontSize: 22, fontWeight: '800', color: colors.ink },
-  body: { padding: 20 },
+  body: { padding: 20, paddingBottom: 60 },
   tabs: { flexDirection: 'row', gap: 8, marginBottom: 10 },
   tab: {
     flex: 1,

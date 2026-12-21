@@ -14,7 +14,33 @@ import { colors, radius } from '../src/theme';
  */
 export default function AccountScreen() {
   const router = useRouter();
-  const { user, locale, setLocale } = useApp();
+  const { user, locale, setLocale, setSession } = useApp();
+
+  const roles = user?.roles ?? [];
+  const canSeePartner = roles.some((r) =>
+    ['PARTNER_OWNER', 'PARTNER_MANAGER', 'PARTNER_KITCHEN', 'OPS_ADMIN', 'SUPER_ADMIN'].includes(r)
+  );
+  const canSeeRider = roles.some((r) => ['RIDER', 'OPS_ADMIN', 'SUPER_ADMIN'].includes(r));
+  const canSeeOps = roles.some((r) => ['SUPER_ADMIN', 'OPS_ADMIN', 'DISPATCH', 'SUPPORT', 'FINANCE'].includes(r));
+  const hasPortalAccess = canSeePartner || canSeeRider || canSeeOps;
+
+  const handleLogout = () => {
+    Alert.alert(
+      locale === 'hi' ? 'लॉग आउट' : 'Logout',
+      locale === 'hi' ? 'क्या आप वाकई लॉग आउट करना चाहते हैं?' : 'Are you sure you want to log out?',
+      [
+        { text: t(locale, 'cancel'), style: 'cancel' },
+        {
+          text: locale === 'hi' ? 'लॉग आउट' : 'Logout',
+          style: 'destructive',
+          onPress: () => {
+            setSession(null, null);
+            router.replace('/login');
+          },
+        },
+      ]
+    );
+  };
 
   const requestDeletion = () => {
     Alert.alert(
@@ -43,7 +69,7 @@ export default function AccountScreen() {
 
   return (
     <SafeAreaView style={s.safe}>
-      <ScrollView contentContainerStyle={s.body}>
+      <ScrollView style={{ flex: 1 }} contentContainerStyle={s.body}>
         <Text style={s.title}>{t(locale, 'accountTitle')}</Text>
 
         <View style={s.profile}>
@@ -73,28 +99,45 @@ export default function AccountScreen() {
           <Row icon="trash-outline" label={t(locale, 'privacyAndDeletion')} onPress={requestDeletion} last />
         </View>
 
-        {/* Blueprint Ecosystem Workspaces: Partner, Rider, Operations */}
-        <Text style={s.sectionTitle}>{t(locale, 'ecosystemPortalsTitle')}</Text>
-        <Text style={s.sectionSub}>{t(locale, 'ecosystemPortalsSub')}</Text>
+        {/* Blueprint Ecosystem Workspaces: Partner, Rider, Operations (hidden for normal customers & guests) */}
+        {hasPortalAccess && (
+          <>
+            <Text style={s.sectionTitle}>{t(locale, 'ecosystemPortalsTitle')}</Text>
+            <Text style={s.sectionSub}>{t(locale, 'ecosystemPortalsSub')}</Text>
 
-        <View style={s.card}>
-          <Row
-            icon="storefront-outline"
-            label={t(locale, 'partnerPortalRow')}
-            onPress={() => router.push('/partner')}
-          />
-          <Row
-            icon="bicycle-outline"
-            label={t(locale, 'riderPortalRow')}
-            onPress={() => router.push('/rider')}
-          />
-          <Row
-            icon="shield-checkmark-outline"
-            label={t(locale, 'opsPortalRow')}
-            onPress={() => router.push('/ops')}
-            last
-          />
-        </View>
+            <View style={s.card}>
+              {canSeePartner && (
+                <Row
+                  icon="storefront-outline"
+                  label={t(locale, 'partnerPortalRow')}
+                  onPress={() => router.push('/partner')}
+                  last={!canSeeRider && !canSeeOps}
+                />
+              )}
+              {canSeeRider && (
+                <Row
+                  icon="bicycle-outline"
+                  label={t(locale, 'riderPortalRow')}
+                  onPress={() => router.push('/rider')}
+                  last={!canSeeOps}
+                />
+              )}
+              {canSeeOps && (
+                <Row
+                  icon="shield-checkmark-outline"
+                  label={t(locale, 'opsPortalRow')}
+                  onPress={() => router.push('/ops')}
+                  last
+                />
+              )}
+            </View>
+          </>
+        )}
+
+        <Pressable style={s.logoutBtn} onPress={handleLogout} accessibilityRole="button">
+          <Ionicons name="log-out-outline" size={20} color={colors.error} />
+          <Text style={s.logoutTxt}>{locale === 'hi' ? 'लॉग आउट' : 'Logout'}</Text>
+        </Pressable>
 
         <Text style={s.version}>{t(locale, 'appVersion')}</Text>
       </ScrollView>
@@ -169,5 +212,18 @@ const s = StyleSheet.create({
   rowLabel: { flex: 1, color: colors.ink, fontWeight: '700', fontSize: 14 },
   sectionTitle: { fontSize: 17, fontWeight: '800', color: colors.ink, marginTop: 22 },
   sectionSub: { fontSize: 12, color: colors.inkSecondary, marginTop: 4, lineHeight: 17 },
-  version: { textAlign: 'center', color: colors.inkMuted, fontSize: 12, marginTop: 24 },
+  logoutBtn: {
+    marginTop: 22,
+    minHeight: 50,
+    borderRadius: radius.lg,
+    backgroundColor: colors.errorSoft,
+    borderWidth: 1,
+    borderColor: colors.error,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  logoutTxt: { color: colors.error, fontSize: 15, fontWeight: '800' },
+  version: { textAlign: 'center', color: colors.inkMuted, fontSize: 12, marginTop: 20 },
 });

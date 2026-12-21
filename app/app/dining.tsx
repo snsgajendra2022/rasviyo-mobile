@@ -109,7 +109,7 @@ export default function Dining() {
 
   return (
     <SafeAreaView style={s.safe}>
-      <ScrollView contentContainerStyle={s.content}>
+      <ScrollView style={{ flex: 1 }} contentContainerStyle={s.content} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
         <Text style={s.title}>{t(locale, 'diningTitle')}</Text>
         <Text style={s.subtitle}>{t(locale, 'diningSubtitle')}</Text>
 
