@@ -39,6 +39,7 @@ import {
 import {
   analyzeAuthorizedApiDocs,
   diagnoseIntegrationError,
+  discoverCatalogWithAiFallback,
   generateIntegrationAdapter,
   generateIntegrationTestCases,
   getAiProviderStatus,
@@ -81,6 +82,8 @@ import {
 } from '../domain/enterpriseConnectEngine.js';
 import {
   autonomousStore,
+  enrollPartnerPortalFallback,
+  generateAutonomousPairingCredentials,
   getAutonomousControlCenterSummary,
   grantMerchantConsent,
   resumeAutonomousConnection,
@@ -443,6 +446,53 @@ rasviyoConnectRouter.post('/admin/connect/khana-khajana/pairing-code', requireAu
 /** Safe server-side .env AI configuration status (NEVER returns AI_API_KEY) */
 rasviyoConnectRouter.get('/admin/connect/ai/config', requireAuth([...ADMIN_ROLES]), (req, res) => {
   return ok(req, res, getAiProviderStatus());
+});
+
+rasviyoConnectRouter.post('/admin/connect/ai/auto-detect', requireAuth([...ADMIN_ROLES]), async (req, res) => {
+  const parsed = z.object({ websiteUrl: z.string().url() }).safeParse(req.body);
+  if (!parsed.success) return fail(req, res, 400, 'VALIDATION_ERROR', parsed.error.issues[0]?.message ?? 'Valid websiteUrl required.');
+  try {
+    const origin = new URL(parsed.data.websiteUrl).origin;
+    let merchantName = new URL(origin).hostname.replace(/^www\./, '');
+    try {
+      const home = await fetch(`${origin}/`, {
+        headers: { 'user-agent': 'Rasviyo-AI-Connect/4.0', accept: 'text/html' },
+        signal: AbortSignal.timeout(6000),
+      });
+      if (home.ok) {
+        const html = await home.text();
+        const title = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1]?.replace(/\s+/g, ' ').trim();
+        if (title) merchantName = title.split(/[|—–-]/)[0].trim() || merchantName;
+      }
+    } catch {
+      // keep hostname fallback
+    }
+
+    const discovered = await discoverCatalogWithAiFallback({
+      websiteUrl: origin,
+      merchantName,
+    });
+    const endpointPath = (() => {
+      try {
+        return new URL(discovered.discoveredEndpoint).pathname || '/';
+      } catch {
+        return '/';
+      }
+    })();
+    return ok(req, res, {
+      websiteUrl: origin,
+      merchantName,
+      sourceType: discovered.sourceType,
+      discoveredEndpoint: discovered.discoveredEndpoint,
+      endpointsText: [endpointPath, ...discovered.menuPdfUrls].join('\n'),
+      sampleMenuJson: discovered.products.slice(0, 5),
+      totalItemsFound: discovered.products.length,
+      menuPdfUrls: discovered.menuPdfUrls,
+      note: discovered.note,
+    });
+  } catch (err) {
+    return fail(req, res, 400, 'AUTO_DETECT_FAILED', err instanceof Error ? err.message : 'Auto-detect failed.');
+  }
 });
 
 rasviyoConnectRouter.post('/admin/connect/ai/analyze-docs', requireAuth([...ADMIN_ROLES]), async (req, res) => {
@@ -1206,6 +1256,7 @@ rasviyoConnectRouter.post('/admin/connect/autonomous/runs/:runId/resume', requir
       feedUrl: z.string().url().optional(),
       grantMerchantConsent: z.boolean().optional(),
       autoPublish: z.boolean().optional(),
+      websiteUrl: z.string().url().optional(),
     })
     .safeParse(req.body ?? {});
   if (!parsed.success) return fail(req, res, 400, 'INVALID_RESUME_PAYLOAD', parsed.error.issues.map((i) => i.message).join('; '));
@@ -1218,6 +1269,38 @@ rasviyoConnectRouter.post('/admin/connect/autonomous/runs/:runId/resume', requir
       rasviyoPublicBaseUrl: `${req.protocol}://${req.get('host')}`,
     });
     return ok(req, res, run);
+  } catch (err) {
+    return handleConnectError(req, res, err);
+  }
+});
+
+/** Auto-generate 256-bit Rasviyo-issued pairing credentials for @rasviyo/connect-sdk or webhook setup */
+rasviyoConnectRouter.post('/admin/connect/autonomous/runs/:runId/generate-credentials', requireAuth([...ADMIN_ROLES]), (req, res) => {
+  try {
+    const kit = generateAutonomousPairingCredentials({
+      runId: String(req.params.runId),
+      websiteUrl: typeof req.body?.websiteUrl === 'string' ? req.body.websiteUrl : undefined,
+      merchantName: typeof req.body?.merchantName === 'string' ? req.body.merchantName : undefined,
+      actorId: req.user!.id,
+      actorRole: req.user!.roles[0] ?? 'SUPER_ADMIN',
+    });
+    return ok(req, res, kit, 201);
+  } catch (err) {
+    return handleConnectError(req, res, err);
+  }
+});
+
+/** One-click Rasviyo Partner Portal fallback enrollment (no external API key required) */
+rasviyoConnectRouter.post('/admin/connect/autonomous/runs/:runId/enroll-partner-portal', requireAuth([...ADMIN_ROLES]), async (req, res) => {
+  try {
+    const run = await enrollPartnerPortalFallback({
+      runId: String(req.params.runId),
+      websiteUrl: typeof req.body?.websiteUrl === 'string' ? req.body.websiteUrl : undefined,
+      actorId: req.user!.id,
+      actorRole: req.user!.roles[0] ?? 'SUPER_ADMIN',
+      rasviyoPublicBaseUrl: `${req.protocol}://${req.get('host')}`,
+    });
+    return ok(req, res, run, 201);
   } catch (err) {
     return handleConnectError(req, res, err);
   }

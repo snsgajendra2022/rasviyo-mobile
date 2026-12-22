@@ -5,6 +5,7 @@ import type {
   ConnectQuoteResponse,
 } from './rasviyoConnect.js';
 import type { V4AuthMethod, V4IntegrationMode } from './rasviyoConnectRegistry.js';
+import { discoverCatalogWithAiFallback } from './rasviyoConnectAi.js';
 
 export interface ConnectQuoteRequest {
   tenantId?: string;
@@ -687,17 +688,54 @@ export async function fetchV4AdapterCatalog(cfg: V4AdapterConfig): Promise<Conne
   }
 
   // REST_API / JSON_FEED / CUSTOM_WEBHOOK / AI_ASSISTED
+  const customCatalogPath = cfg.customEndpoints?.catalog;
+  const hasExplicitCatalogEndpoint = Boolean(
+    (customCatalogPath && customCatalogPath !== '/api/v1/menu') ||
+      (cfg.integrationMode === 'JSON_FEED' && cfg.feedUrl)
+  );
   const targetUrl =
     cfg.integrationMode === 'JSON_FEED' && cfg.feedUrl
       ? cfg.feedUrl
       : `${origin}${cfg.customEndpoints?.catalog || '/api/v1/menu'}`;
   const resp = await fetch(targetUrl, { headers, signal: AbortSignal.timeout(10000) });
   if (!resp.ok) {
+    if (resp.status === 404 && (cfg.integrationMode === 'AI_ASSISTED' || !hasExplicitCatalogEndpoint)) {
+      const discovered = await discoverCatalogWithAiFallback({
+        websiteUrl: origin,
+        merchantName: cfg.merchantName,
+        headers,
+      });
+      if (discovered.products.length > 0) {
+        return normalizeExternalProductsToCatalog({
+          merchantName: cfg.merchantName,
+          websiteUrl: origin,
+          products: discovered.products,
+        });
+      }
+    }
     const err = new Error(`Upstream catalog endpoint ${targetUrl} returned HTTP ${resp.status}`) as Error & { httpStatus?: number };
     err.httpStatus = resp.status;
     throw err;
   }
-  const body = (await resp.json()) as any;
+  const rawText = await resp.text();
+  let body: any = null;
+  try {
+    body = JSON.parse(rawText);
+  } catch {
+    const discovered = await discoverCatalogWithAiFallback({
+      websiteUrl: origin,
+      merchantName: cfg.merchantName,
+      headers,
+    });
+    if (discovered.products.length > 0) {
+      return normalizeExternalProductsToCatalog({
+        merchantName: cfg.merchantName,
+        websiteUrl: origin,
+        products: discovered.products,
+      });
+    }
+    throw new Error(`Upstream catalog endpoint ${targetUrl} returned non-JSON content (HTML/text) and no public catalog items were detected.`);
+  }
   // If already in Rasviyo Connect canonical ConnectCatalogPayload shape, return directly
   if (body && Array.isArray(body.restaurants) && Array.isArray(body.items)) {
     return body as ConnectCatalogPayload;

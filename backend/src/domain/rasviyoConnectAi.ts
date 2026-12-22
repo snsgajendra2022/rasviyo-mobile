@@ -973,3 +973,465 @@ export function validateCatalogResponseStructure(payload: unknown): {
     validatedAt: new Date().toISOString(),
   };
 }
+
+export interface AiDiscoveredCatalogResult {
+  sourceType: 'JSON_API' | 'JSON_LD' | 'EMBEDDED_MENU_PAGE' | 'PUBLIC_HTML_AND_PDF_MENUS';
+  discoveredEndpoint: string;
+  usedLlm: boolean;
+  model: string | null;
+  menuPdfUrls: string[];
+  products: Record<string, unknown>[];
+  note: string;
+}
+
+/**
+ * Safely extracts a balanced `[...]` literal starting at `startIdx` without using eval().
+ */
+function extractBalancedArraySlice(source: string, startIdx: number): string | null {
+  if (source[startIdx] !== '[') return null;
+  let depth = 0;
+  let inString: '"' | "'" | null = null;
+  let escaped = false;
+  for (let i = startIdx; i < source.length; i++) {
+    const ch = source[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === inString) {
+        inString = null;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      inString = ch;
+    } else if (ch === '[') {
+      depth++;
+    } else if (ch === ']') {
+      depth--;
+      if (depth === 0) return source.slice(startIdx, i + 1);
+    }
+  }
+  return null;
+}
+
+/**
+ * Converts a JS object/array literal (with unquoted keys or trailing commas) into strict JSON safely.
+ */
+function parseJsArrayLiteralSafely(raw: string): Record<string, unknown>[] {
+  try {
+    const direct = JSON.parse(raw);
+    if (Array.isArray(direct)) return direct as Record<string, unknown>[];
+  } catch {
+    // Fall through to safe normalization
+  }
+
+  // Mask string literals so we never modify text inside strings
+  const strings: string[] = [];
+  const masked = raw.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, (m) => {
+    const normalized =
+      m.startsWith("'")
+        ? `"${m.slice(1, -1).replace(/\\'/g, "'").replace(/"/g, '\\"')}"`
+        : m;
+    const idx = strings.push(normalized) - 1;
+    return `__STR_${idx}__`;
+  });
+
+  const jsonReady = masked
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/\/\/[^\n]*/g, '')
+    .replace(/([{,]\s*)([A-Za-z_$][A-Za-z0-9_$]*)(\s*:)/g, '$1"$2"$3')
+    .replace(/,\s*([}\]])/g, '$1')
+    .replace(/__STR_(\d+)__/g, (_, idx) => strings[Number(idx)] ?? '""');
+
+  try {
+    const parsed = JSON.parse(jsonReady);
+    return Array.isArray(parsed) ? (parsed as Record<string, unknown>[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Extracts embedded JS catalog arrays (e.g. `const dishes = [...]`, `menuItems = [...]`, `__NEXT_DATA__`)
+ * from public HTML pages safely without executing any untrusted code.
+ */
+function extractEmbeddedJsCatalogArrays(html: string): Record<string, unknown>[] {
+  const best: Record<string, unknown>[] = [];
+  const consider = (arr: unknown[]) => {
+    const valid = arr.filter(
+      (item): item is Record<string, unknown> =>
+        Boolean(item && typeof item === 'object' && ('name' in item || 'title' in item || 'dish_name' in item))
+    );
+    if (valid.length > best.length) {
+      best.length = 0;
+      best.push(...valid);
+    }
+  };
+
+  // Check <script id="__NEXT_DATA__" type="application/json">
+  const nextDataMatch = html.match(/<script[^>]*id=["']__NEXT_DATA__["'][^>]*>([\s\S]*?)<\/script>/i);
+  if (nextDataMatch) {
+    try {
+      const parsed = JSON.parse(nextDataMatch[1].trim());
+      const walk = (node: unknown, depth = 0) => {
+        if (!node || depth > 7) return;
+        if (Array.isArray(node)) {
+          consider(node);
+          return;
+        }
+        if (typeof node === 'object') {
+          for (const val of Object.values(node as Record<string, unknown>)) walk(val, depth + 1);
+        }
+      };
+      walk(parsed);
+    } catch {
+      // ignore invalid JSON
+    }
+  }
+
+  // Scan inline <script> blocks for `const dishes = [...]`, `menuItems = [...]`, etc.
+  const scriptMatches = html.matchAll(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/gi);
+  const assignRe = /(?:const|let|var|window\.)\s*(?:dishes|menuItems|menu_items|products|items|menu|catalog|foodItems|allDishes)\s*=\s*\[/gi;
+  for (const sm of scriptMatches) {
+    const scriptBody = sm[1];
+    let m: RegExpExecArray | null;
+    assignRe.lastIndex = 0;
+    while ((m = assignRe.exec(scriptBody)) !== null) {
+      const bracketIdx = m.index + m[0].length - 1;
+      const slice = extractBalancedArraySlice(scriptBody, bracketIdx);
+      if (slice) {
+        const parsed = parseJsArrayLiteralSafely(slice);
+        consider(parsed);
+      }
+    }
+  }
+
+  return best;
+}
+
+function extractJsonLdCatalogItems(html: string): Record<string, unknown>[] {
+  const jsonLdProducts: Record<string, unknown>[] = [];
+  const ldMatches = html.matchAll(/<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi);
+  for (const m of ldMatches) {
+    try {
+      const parsed = JSON.parse(m[1].trim());
+      const nodes = Array.isArray(parsed) ? parsed : [parsed];
+      for (const n of nodes) {
+        const type = String(n?.['@type'] || '');
+        if (/MenuItem|Product/i.test(type) && n?.name) {
+          const price = Number(n?.offers?.price ?? n?.price ?? 0) || 0;
+          jsonLdProducts.push({
+            id: `ld_${jsonLdProducts.length + 1}`,
+            name: String(n.name),
+            description: String(n.description || ''),
+            category: String(n.category || 'Menu'),
+            price,
+            imageUrl: typeof n.image === 'string' ? n.image : Array.isArray(n.image) ? n.image[0] : undefined,
+          });
+        }
+      }
+    } catch {
+      // skip malformed JSON-LD
+    }
+  }
+  return jsonLdProducts;
+}
+
+/**
+ * AI-Assisted Catalog Endpoint & Public Menu Discovery.
+ * Probes common public JSON endpoints first; if none exist (e.g. static PHP/HTML restaurant sites),
+ * inspects public homepage HTML, JSON-LD, menu PDFs, and uses the configured LLM (backend/.env)
+ * to identify real endpoints or visibly listed public items without ever fabricating prices or credentials.
+ */
+export async function discoverCatalogWithAiFallback(params: {
+  websiteUrl: string;
+  merchantName: string;
+  headers?: Record<string, string>;
+}): Promise<AiDiscoveredCatalogResult> {
+  const origin = params.websiteUrl.replace(/\/+$/, '');
+  const reqHeaders = { accept: 'application/json, text/html;q=0.9', ...(params.headers ?? {}) };
+
+  const extractArrayFromJson = (body: unknown): Record<string, unknown>[] => {
+    if (Array.isArray(body)) return body as Record<string, unknown>[];
+    if (!body || typeof body !== 'object') return [];
+    const obj = body as Record<string, unknown>;
+    for (const key of ['items', 'products', 'menu', 'menuItems', 'data', 'dishes', 'catalog']) {
+      if (Array.isArray(obj[key]) && (obj[key] as unknown[]).length > 0) {
+        return obj[key] as Record<string, unknown>[];
+      }
+    }
+    return [];
+  };
+
+  const probeJsonEndpoints = async (paths: string[]): Promise<{ url: string; items: Record<string, unknown>[] } | null> => {
+    const results = await Promise.all(
+      paths.map(async (p) => {
+        const url = /^https?:\/\//i.test(p) ? p : `${origin}${p.startsWith('/') ? p : `/${p}`}`;
+        try {
+          const resp = await fetch(url, { headers: reqHeaders, signal: AbortSignal.timeout(4500) });
+          if (!resp.ok) return null;
+          const ct = (resp.headers.get('content-type') || '').toLowerCase();
+          if (!ct.includes('json')) return null;
+          const body = await resp.json();
+          const items = extractArrayFromJson(body);
+          if (items.length > 0) return { url, items };
+        } catch {
+          // ignore unreachable candidate
+        }
+        return null;
+      })
+    );
+    return results.find(Boolean) ?? null;
+  };
+
+  // 1. Probe common public JSON catalog endpoints
+  const standardHit = await probeJsonEndpoints([
+    '/api/v1/menu',
+    '/api/menu',
+    '/api/v1/catalog',
+    '/api/catalog',
+    '/menu.json',
+    '/catalog.json',
+    '/products.json',
+    '/wp-json/wc/store/v1/products',
+  ]);
+  if (standardHit) {
+    return {
+      sourceType: 'JSON_API',
+      discoveredEndpoint: standardHit.url,
+      usedLlm: false,
+      model: null,
+      menuPdfUrls: [],
+      products: standardHit.items,
+      note: `Discovered live JSON catalog endpoint at ${standardHit.url} (${standardHit.items.length} items).`,
+    };
+  }
+
+  // 2. Fetch public homepage HTML
+  let html = '';
+  try {
+    const homeResp = await fetch(`${origin}/`, {
+      headers: { 'user-agent': 'Rasviyo-AI-Connect/4.0', accept: 'text/html' },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (homeResp.ok) html = await homeResp.text();
+  } catch {
+    // fallback handled below
+  }
+
+  if (!html) {
+    return {
+      sourceType: 'PUBLIC_HTML_AND_PDF_MENUS',
+      discoveredEndpoint: `${origin}/`,
+      usedLlm: false,
+      model: null,
+      menuPdfUrls: [],
+      products: [],
+      note: `No public JSON catalog API found and homepage HTML at ${origin}/ was unreachable.`,
+    };
+  }
+
+  // Extract JSON-LD or embedded JS catalog arrays directly from homepage HTML
+  const homeJsonLd = extractJsonLdCatalogItems(html);
+  if (homeJsonLd.length > 0) {
+    return {
+      sourceType: 'JSON_LD',
+      discoveredEndpoint: `${origin}/`,
+      usedLlm: false,
+      model: null,
+      menuPdfUrls: [],
+      products: homeJsonLd,
+      note: `Extracted ${homeJsonLd.length} structured JSON-LD items from ${origin}/.`,
+    };
+  }
+  const homeEmbedded = extractEmbeddedJsCatalogArrays(html);
+  if (homeEmbedded.length > 0) {
+    return {
+      sourceType: 'EMBEDDED_MENU_PAGE',
+      discoveredEndpoint: `${origin}/`,
+      usedLlm: false,
+      model: null,
+      menuPdfUrls: [],
+      products: homeEmbedded,
+      note: `Extracted ${homeEmbedded.length} embedded catalog items from ${origin}/.`,
+    };
+  }
+
+  // Follow discovered same-origin public menu pages (e.g. /menu, /menu.php, /order)
+  const originHost = new URL(origin).origin;
+  const menuPageCandidates = new Set<string>();
+  for (const m of html.matchAll(/href=["']([^"'#]+)["']/gi)) {
+    const rawHref = m[1].trim();
+    if (!rawHref || /\.(?:css|js|png|jpg|jpeg|webp|svg|ico|pdf|woff2?)(?:\?|$)/i.test(rawHref)) continue;
+    try {
+      const resolved = new URL(rawHref, `${origin}/`);
+      if (resolved.origin !== originHost) continue;
+      if (/(?:\/menu|\/food|\/dishes|\/catalog|\/order|\/products)(?:\.php|\.html)?(?:$|[/?])/i.test(resolved.pathname)) {
+        menuPageCandidates.add(resolved.toString());
+      }
+    } catch {
+      // ignore invalid URL
+    }
+  }
+  if (menuPageCandidates.size === 0) {
+    menuPageCandidates.add(`${origin}/menu`);
+  }
+
+  for (const menuPageUrl of [...menuPageCandidates].slice(0, 3)) {
+    try {
+      const pageResp = await fetch(menuPageUrl, {
+        headers: { 'user-agent': 'Rasviyo-AI-Connect/4.0', accept: 'text/html' },
+        signal: AbortSignal.timeout(12000),
+      });
+      if (!pageResp.ok) continue;
+      const pageHtml = await pageResp.text();
+      const pageJsonLd = extractJsonLdCatalogItems(pageHtml);
+      if (pageJsonLd.length > 0) {
+        return {
+          sourceType: 'JSON_LD',
+          discoveredEndpoint: menuPageUrl,
+          usedLlm: false,
+          model: null,
+          menuPdfUrls: [],
+          products: pageJsonLd,
+          note: `Extracted ${pageJsonLd.length} structured JSON-LD items from ${menuPageUrl}.`,
+        };
+      }
+      const pageEmbedded = extractEmbeddedJsCatalogArrays(pageHtml);
+      if (pageEmbedded.length > 0) {
+        return {
+          sourceType: 'EMBEDDED_MENU_PAGE',
+          discoveredEndpoint: menuPageUrl,
+          usedLlm: false,
+          model: null,
+          menuPdfUrls: [],
+          products: pageEmbedded,
+          note: `Discovered live public menu page at ${menuPageUrl} and extracted ${pageEmbedded.length} catalog items.`,
+        };
+      }
+    } catch {
+      // continue to next candidate
+    }
+  }
+
+  // Extract public Menu PDF links & featured dish images from HTML
+  const resolveUrl = (href: string): string => {
+    try {
+      return new URL(href, `${origin}/`).toString();
+    } catch {
+      return `${origin}/${href.replace(/^\/+/, '')}`;
+    }
+  };
+
+  const pdfSet = new Set<string>();
+  for (const m of html.matchAll(/href=["']([^"']+\.pdf(?:\?[^"']*)?)["']/gi)) {
+    pdfSet.add(resolveUrl(m[1]));
+  }
+  const menuPdfUrls = [...pdfSet];
+
+  const links = [...new Set([...html.matchAll(/href=["']([^"'#]+)["']/gi)].map((m) => m[1]))].slice(0, 60);
+  const textSnippet = html
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 4500);
+
+  // 3. Ask configured LLM (if available) to identify any real API endpoint or visibly listed dishes
+  const aiRes = await callConfiguredAiJson<{
+    candidateApiEndpoints?: string[];
+    visibleDishes?: Array<{ name: string; category?: string; description?: string; price?: number }>;
+  }>(
+    'You are Rasviyo AI Connect Discovery. Given public HTML links and text from a restaurant website, return strict JSON: {"candidateApiEndpoints": string[], "visibleDishes": [{"name": string, "category": string, "description": string, "price": number}]}. ONLY include endpoints or dishes actually present in the provided data. NEVER invent prices (use 0 if price is not shown).',
+    JSON.stringify({ origin, merchantName: params.merchantName, links, menuPdfUrls, textSnippet }),
+    'AI_CATALOG_DISCOVERY'
+  );
+
+  // Probe any LLM-suggested API endpoints
+  if (aiRes.data?.candidateApiEndpoints?.length) {
+    const aiApiHit = await probeJsonEndpoints(aiRes.data.candidateApiEndpoints.slice(0, 6));
+    if (aiApiHit) {
+      return {
+        sourceType: 'JSON_API',
+        discoveredEndpoint: aiApiHit.url,
+        usedLlm: aiRes.usedLlm,
+        model: aiRes.model,
+        menuPdfUrls,
+        products: aiApiHit.items,
+        note: `AI discovered live JSON catalog endpoint at ${aiApiHit.url} (${aiApiHit.items.length} items).`,
+      };
+    }
+  }
+
+  // 4. Build honest public catalog entries from LLM-extracted visible dishes, featured dish images, and menu PDFs
+  const products: Record<string, unknown>[] = [];
+  const seenNames = new Set<string>();
+  const addItem = (item: { name: string; category: string; description: string; price: number; imageUrl?: string }) => {
+    const clean = item.name.trim();
+    if (!clean || seenNames.has(clean.toLowerCase())) return;
+    seenNames.add(clean.toLowerCase());
+    products.push({
+      id: `ai_pub_${products.length + 1}`,
+      name: clean,
+      category: item.category,
+      description: item.description,
+      price: item.price,
+      imageUrl: item.imageUrl,
+      available: true,
+    });
+  };
+
+  for (const d of aiRes.data?.visibleDishes ?? []) {
+    if (d?.name) {
+      addItem({
+        name: String(d.name),
+        category: String(d.category || 'Featured'),
+        description: String(d.description || `Discovered from public website ${origin}`),
+        price: Number(d.price) > 0 ? Number(d.price) : 0,
+      });
+    }
+  }
+
+  // Deterministic extraction of featured dish images (e.g. Featured/Momos.jpg, pasta.jpg, thali.jpg)
+  for (const m of html.matchAll(/(?:src|href)=["']([^"']*\/(?:featured|menu|dishes|food)\/([^/"']+)\.(?:jpg|jpeg|png|webp))["']/gi)) {
+    const rawName = decodeURIComponent(m[2]).replace(/[-_]+/g, ' ').trim();
+    if (!rawName || /^[a-z]?\d+$/i.test(rawName)) continue;
+    const title = rawName.replace(/\b\w/g, (c) => c.toUpperCase());
+    addItem({
+      name: title,
+      category: 'Featured Menu',
+      description: `Featured dish discovered on ${origin} (price pending merchant confirmation).`,
+      price: 0,
+      imageUrl: resolveUrl(m[1]),
+    });
+  }
+
+  // Deterministic extraction of linked public Menu PDFs so admin sees every menu document discovered
+  for (const pdfUrl of menuPdfUrls) {
+    const fileName = decodeURIComponent(pdfUrl.split('/').pop() || 'Menu.pdf').replace(/\.pdf$/i, '').replace(/[-_]+/g, ' ').trim();
+    if (!fileName || /pitch\s*deck/i.test(fileName)) continue;
+    const title = fileName.replace(/\b\w/g, (c) => c.toUpperCase());
+    addItem({
+      name: `${title} (PDF Menu)`,
+      category: 'Menu Documents',
+      description: `Public PDF menu discovered at ${pdfUrl}. Open in Partner Portal to import priced items.`,
+      price: 0,
+    });
+  }
+
+  return {
+    sourceType: 'PUBLIC_HTML_AND_PDF_MENUS',
+    discoveredEndpoint: `${origin}/`,
+    usedLlm: aiRes.usedLlm,
+    model: aiRes.model,
+    menuPdfUrls,
+    products,
+    note:
+      products.length > 0
+        ? `No REST /api/v1/menu exists on ${origin}. AI-assisted public discovery extracted ${products.length} item(s) and ${menuPdfUrls.length} menu PDF(s) from ${origin}/. Items without listed prices are marked 0 for admin review.`
+        : `No REST /api/v1/menu or public menu items found on ${origin}/. Use Partner Portal enrollment or upload a menu feed.`,
+  };
+}

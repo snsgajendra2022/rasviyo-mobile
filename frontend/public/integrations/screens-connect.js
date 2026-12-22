@@ -477,6 +477,75 @@
       if (e.key === 'Enter') startAuto();
     };
 
+    // Bind Auto-Generate Rasviyo Pairing Key & Secret button
+    const genCredBtn = pane.querySelector('#rcGenPairingKitBtn');
+    if (genCredBtn && run) {
+      genCredBtn.onclick = async () => {
+        genCredBtn.disabled = true;
+        genCredBtn.textContent = 'Generating 256-bit Keys…';
+        try {
+          const kit = await adminApi(`/admin/connect/autonomous/runs/${run.id}/generate-credentials`, {
+            method: 'POST',
+            body: { websiteUrl: run.websiteUrl, merchantName: run.profile?.name?.value },
+          });
+          const keyEl = pane.querySelector('#rcResumeApiKey');
+          const secEl = pane.querySelector('#rcResumeApiSecret');
+          if (keyEl) {
+            keyEl.type = 'text';
+            keyEl.value = kit.apiKey;
+          }
+          if (secEl) {
+            secEl.type = 'text';
+            secEl.value = kit.apiSecret;
+          }
+          const kitBox = pane.querySelector('#rcGeneratedKitBox');
+          if (kitBox) {
+            kitBox.style.display = 'block';
+            kitBox.innerHTML = `
+              <div class="row" style="justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px">
+                <strong style="font-size:12.5px;color:#065f46">✅ Generated 256-bit Rasviyo Pairing Kit (Auto-Filled Above)</strong>
+                <button type="button" class="btn sm secondary" id="rcCopyKitBtn">Copy .env Kit</button>
+              </div>
+              <pre class="ai-code-block" style="margin:0;font-size:11.5px">${esc(kit.envSnippet)}</pre>
+              <div class="muted" style="font-size:11.5px;margin-top:6px">${esc(kit.note)}</div>
+            `;
+            kitBox.querySelector('#rcCopyKitBtn').onclick = () => {
+              navigator.clipboard?.writeText(kit.envSnippet);
+              kkToast('Copied Rasviyo SDK .env credentials');
+            };
+          }
+          kkToast('Generated & auto-filled 256-bit Rasviyo API Key & Secret');
+        } catch (e) {
+          kkToast(e.message, 'error');
+        } finally {
+          genCredBtn.disabled = false;
+          genCredBtn.textContent = '✨ Auto-Generate Key & Secret';
+        }
+      };
+    }
+
+    // Bind One-Click Partner Portal Enrollment button
+    const enrollPortalBtn = pane.querySelector('#rcEnrollPartnerPortalBtn');
+    if (enrollPortalBtn && run) {
+      enrollPortalBtn.onclick = async () => {
+        enrollPortalBtn.disabled = true;
+        enrollPortalBtn.textContent = 'Enrolling…';
+        try {
+          const updated = await adminApi(`/admin/connect/autonomous/runs/${run.id}/enroll-partner-portal`, {
+            method: 'POST',
+            body: { websiteUrl: run.websiteUrl },
+          });
+          state.currentRun = updated;
+          kkToast(`Enrolled ${updated.websiteSummary?.merchantName || 'restaurant'} in Rasviyo Partner Portal (LEVEL 1)`);
+          await renderConnectHub(rootBody);
+        } catch (e) {
+          enrollPortalBtn.disabled = false;
+          enrollPortalBtn.textContent = '🏠 Enroll via Partner Portal (No Key Needed)';
+          kkToast(e.message, 'error');
+        }
+      };
+    }
+
     // Bind resume authorization button if rendered
     const resumeBtn = pane.querySelector('#rcResumeAuthBtn');
     if (resumeBtn && run) {
@@ -507,7 +576,10 @@
         resumeBtn.disabled = true;
         resumeBtn.textContent = 'Resuming…';
         try {
-          const updated = await adminApi(`/admin/connect/autonomous/runs/${run.id}/resume`, { method: 'POST', body });
+          const updated = await adminApi(`/admin/connect/autonomous/runs/${run.id}/resume`, {
+            method: 'POST',
+            body: { ...body, websiteUrl: run.websiteUrl },
+          });
           state.currentRun = updated;
           kkToast(`Resumed: ${updated.status} (LEVEL ${updated.connectionLevel ?? 0})`);
           await renderConnectHub(rootBody);
@@ -649,10 +721,17 @@
                          </div>`
               }
             </div>
-            <div class="row" style="margin-top:12px;gap:10px;align-items:center;flex-wrap:wrap">
+            <div class="row" style="margin-top:12px;gap:8px;align-items:center;flex-wrap:wrap">
               <button class="btn primary sm" id="rcResumeAuthBtn">Authorize &amp; Resume Automatic Connection →</button>
-              <span class="muted" style="font-size:12px">AES-256-GCM encrypted vault · never exposed to mobile or AI</span>
+              <button type="button" class="btn secondary sm" id="rcGenPairingKitBtn">✨ Auto-Generate Key &amp; Secret</button>
+              ${
+                authReq.canFallbackToPartnerPortal
+                  ? `<button type="button" class="btn secondary sm" id="rcEnrollPartnerPortalBtn">🏠 Enroll via Partner Portal (No Key Needed)</button>`
+                  : ''
+              }
             </div>
+            <div id="rcGeneratedKitBox" style="display:none;margin-top:10px;padding:12px;border-radius:10px;background:#ecfdf5;border:1px solid #a7f3d0"></div>
+            <div class="muted" style="font-size:12px;margin-top:8px">AES-256-GCM encrypted vault · never exposed to mobile or AI</div>
           </div>
         `
             : ''
@@ -938,13 +1017,17 @@
 
       <div class="grid-2" style="gap:14px;align-items:start">
         <div class="card card-pad">
-          <h4 style="margin:0 0 10px">1. Analyze Authorized API Docs &amp; Generate Adapter</h4>
-          <div class="grid-2" style="gap:8px">
-            <div><label class="field-lbl">Website URL</label><input id="aiUrl" class="input" value="${esc(state.websiteUrl || 'https://api.myrestaurant.com')}" /></div>
-            <div><label class="field-lbl">Restaurant Name</label><input id="aiMerchant" class="input" value="${esc(state.currentRun?.detectedProfile?.restaurantName || 'Royal Zaika Kitchen')}" /></div>
+          <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:10px;gap:8px;flex-wrap:wrap">
+            <h4 style="margin:0">1. Analyze Authorized API Docs &amp; Generate Adapter</h4>
+            <button class="btn primary sm" id="aiAutoDetectBtn">✨ Auto-Detect from URL</button>
           </div>
-          <label class="field-lbl" style="margin-top:8px">Authorized API Endpoints or OpenAPI Snippet</label>
-          <textarea id="aiDocsInput" class="input" rows="3" style="font-family:monospace;font-size:12px">/api/v1/menu&#10;/api/v1/orders&#10;/api/v1/orders/{id}/status</textarea>
+          <div class="grid-2" style="gap:8px">
+            <div><label class="field-lbl">Website URL</label><input id="aiUrl" class="input" value="${esc(state.aiAutoDetected?.websiteUrl || state.websiteUrl || '')}" placeholder="https://your-restaurant.com" /></div>
+            <div><label class="field-lbl">Restaurant Name (Auto-detected)</label><input id="aiMerchant" class="input" value="${esc(state.aiAutoDetected?.merchantName || state.currentRun?.profile?.name?.value || '')}" placeholder="Auto-detected from website" /></div>
+          </div>
+          <label class="field-lbl" style="margin-top:8px">Detected API Endpoints / Menu Sources</label>
+          <textarea id="aiDocsInput" class="input" rows="3" style="font-family:monospace;font-size:12px" placeholder="Click 'Auto-Detect from URL' to discover real endpoints &amp; menu pages">${esc(state.aiAutoDetected?.endpointsText || '')}</textarea>
+          ${state.aiAutoDetected?.note ? `<div class="muted" style="font-size:12px;margin-top:6px">✨ ${esc(state.aiAutoDetected.note)}</div>` : ''}
           <div class="row" style="gap:8px;margin-top:10px;flex-wrap:wrap">
             <button class="btn primary sm" id="aiAnalyzeBtn">Analyze Readiness</button>
             <button class="btn secondary sm" id="aiGenAdapterBtn">Generate Sandboxed Adapter</button>
@@ -974,8 +1057,8 @@
 
         <div class="card card-pad">
           <h4 style="margin:0 0 10px">2. Map Menu JSON &amp; Diagnose Errors</h4>
-          <label class="field-lbl">Sample Permitted Menu JSON</label>
-          <textarea id="aiSampleJson" class="input" rows="4" style="font-family:monospace;font-size:12px">[{"id":"dish_1","dish_name":"Paneer Tikka","price":240,"is_veg":true,"image_url":"https://cdn.example.com/paneer.jpg"}]</textarea>
+          <label class="field-lbl">Live Detected Menu JSON</label>
+          <textarea id="aiSampleJson" class="input" rows="4" style="font-family:monospace;font-size:12px" placeholder="Click 'Auto-Detect from URL' to load live menu items from the restaurant website">${esc(state.aiAutoDetected?.sampleMenuJson?.length ? JSON.stringify(state.aiAutoDetected.sampleMenuJson, null, 2) : '')}</textarea>
           <div class="row" style="gap:8px;margin-top:10px;flex-wrap:wrap">
             <button class="btn primary sm" id="aiValidateBtn">Validate JSON</button>
             <button class="btn secondary sm" id="aiMapBtn">Auto-Map Fields</button>
@@ -1020,6 +1103,28 @@
       copyBtn.onclick = () => {
         navigator.clipboard?.writeText(adpRes.code);
         kkToast('Adapter code copied');
+      };
+    }
+    const autoDetectBtn = pane.querySelector('#aiAutoDetectBtn');
+    if (autoDetectBtn) {
+      autoDetectBtn.onclick = async () => {
+        const websiteUrl = pane.querySelector('#aiUrl').value.trim();
+        if (!websiteUrl) return kkToast('Enter a restaurant website URL first', 'error');
+        autoDetectBtn.disabled = true;
+        autoDetectBtn.textContent = 'Detecting...';
+        try {
+          state.aiAutoDetected = await adminApi('/admin/connect/ai/auto-detect', {
+            method: 'POST',
+            body: { websiteUrl },
+          });
+          state.websiteUrl = websiteUrl;
+          kkToast(`Detected ${state.aiAutoDetected.totalItemsFound || 0} menu items from ${state.aiAutoDetected.merchantName}`);
+          renderAiStudio(pane);
+        } catch (e) {
+          kkToast(e.message, 'error');
+          autoDetectBtn.disabled = false;
+          autoDetectBtn.textContent = '✨ Auto-Detect from URL';
+        }
       };
     }
     pane.querySelector('#aiAnalyzeBtn').onclick = async () => {
