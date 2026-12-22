@@ -46,16 +46,16 @@
   ];
 
   const CONTROL_TABS = [
-    { id: 'ai-connect', label: 'AI Connect' },
-    { id: 'restaurants', label: 'Connected Restaurants' },
-    { id: 'registry', label: 'Connector Registry' },
-    { id: 'ai', label: 'AI Assistant' },
-    { id: 'sync', label: 'Synchronization' },
-    { id: 'orders', label: 'Order Routing' },
-    { id: 'health', label: 'Connection Health' },
-    { id: 'vault', label: 'Authorization Vault' },
-    { id: 'sdk', label: 'SDK Setup' },
-    { id: 'logs', label: 'Activity Logs' },
+    { id: 'ai-connect', icon: '✨', label: 'AI Connect' },
+    { id: 'restaurants', icon: '🍽️', label: 'Connected Restaurants' },
+    { id: 'registry', icon: '🔌', label: 'Connector Registry' },
+    { id: 'ai', icon: '🤖', label: 'AI Assistant' },
+    { id: 'sync', icon: '🔄', label: 'Synchronization' },
+    { id: 'orders', icon: '📦', label: 'Order Routing' },
+    { id: 'health', icon: '💚', label: 'Connection Health' },
+    { id: 'vault', icon: '🔒', label: 'Authorization Vault' },
+    { id: 'sdk', icon: '🧩', label: 'SDK Setup' },
+    { id: 'logs', icon: '📜', label: 'Activity Logs' },
   ];
 
   function levelBadge(level, label) {
@@ -223,13 +223,13 @@
         </div>
       </div>
 
-      <div class="rc-tabs rc-tabs-10">
+      <div class="rc-tabs rc-tabs-10" role="tablist">
         ${CONTROL_TABS.map((t) => {
           let count = '';
-          if (t.id === 'restaurants') count = ` (${websites.length})`;
-          else if (t.id === 'registry') count = ` (${state.enterpriseConnectors.length || state.providers.length})`;
-          else if (t.id === 'health' && openErrors) count = ` (${openErrors})`;
-          return `<button class="rc-tab ${state.activeTab === t.id ? 'active' : ''}" data-rctab="${t.id}">${esc(t.label)}${count}</button>`;
+          if (t.id === 'restaurants') count = String(websites.length);
+          else if (t.id === 'registry') count = String(state.enterpriseConnectors.length || state.providers.length);
+          else if (t.id === 'health' && openErrors) count = String(openErrors);
+          return `<button type="button" role="tab" class="rc-tab ${state.activeTab === t.id ? 'active' : ''}" data-rctab="${t.id}"><span class="rc-tab-ic">${t.icon}</span><span>${esc(t.label)}</span>${count ? `<span class="rc-tab-cnt">${count}</span>` : ''}</button>`;
         }).join('')}
       </div>
 

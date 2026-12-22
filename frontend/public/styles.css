@@ -2334,3 +2334,653 @@ select.input {
     transform: rotate(360deg);
   }
 }
+
+/* ==================== CONTROL CENTER 10-TAB INNER SCREEN UI & TYPOGRAPHY POLISH ==================== */
+.rc-kicker {
+  font-size: 11.5px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  color: #ea580c;
+  text-transform: uppercase;
+}
+
+.rc-header h2 {
+  font-size: 25px !important;
+  font-weight: 800;
+  color: #0f172a;
+  line-height: 1.2;
+}
+
+.rc-header .muted {
+  font-size: 14px !important;
+  color: #475569;
+  line-height: 1.5;
+}
+
+.rc-kpi-grid {
+  gap: 14px;
+  margin-bottom: 18px;
+}
+
+.rc-kpi-card {
+  padding: 16px 18px;
+  border-radius: 16px;
+  border: 1px solid #e2e8f0;
+  background: linear-gradient(180deg, #ffffff 0%, #fcfcfd 100%);
+}
+
+.rc-kpi-icon {
+  width: 46px;
+  height: 46px;
+  font-size: 21px;
+  border-radius: 13px;
+}
+
+.rc-kpi-lbl {
+  font-size: 11.5px;
+  letter-spacing: 0.05em;
+  color: #64748b;
+}
+
+.rc-kpi-val {
+  font-size: 26px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  color: #0f172a;
+  margin: 2px 0;
+}
+
+.rc-kpi-sub {
+  font-size: 12.5px;
+  color: #475569;
+}
+
+/* 10-Tab Navigation Rail */
+.rc-tabs.rc-tabs-10 {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px;
+  background: #f1f5f9;
+  border: 1px solid #e2e8f0;
+  border-radius: 14px;
+  margin-bottom: 18px;
+}
+
+.rc-tabs.rc-tabs-10 .rc-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 9px 13px;
+  border-radius: 10px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: #334155;
+  line-height: 1.2;
+}
+
+.rc-tabs.rc-tabs-10 .rc-tab:hover {
+  background: rgba(255, 255, 255, 0.78);
+  color: #0f172a;
+}
+
+.rc-tabs.rc-tabs-10 .rc-tab.active {
+  background: #ffffff;
+  color: #ea580c;
+  font-weight: 700;
+  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.08), 0 0 0 1px rgba(234, 88, 12, 0.16);
+}
+
+.rc-tab-ic {
+  font-size: 14px;
+  line-height: 1;
+}
+
+.rc-tab-cnt {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 700;
+  background: #e2e8f0;
+  color: #334155;
+}
+
+.rc-tab.active .rc-tab-cnt {
+  background: #ffedd5;
+  color: #c2410c;
+}
+
+/* Unified Inner Screen Typography, Cards, Forms & Tables across ALL 10 Tabs */
+#rcTabPane {
+  font-size: 14px;
+  color: #0f172a;
+  line-height: 1.55;
+}
+
+#rcTabPane .card,
+#rcTabPane .card.card-pad {
+  padding: 20px 22px;
+  border-radius: 16px;
+  border: 1px solid #e2e8f0;
+  box-shadow: 0 2px 12px rgba(15, 23, 42, 0.04);
+}
+
+#rcTabPane h3 {
+  font-family: 'Plus Jakarta Sans', 'Inter', sans-serif;
+  font-size: 18px !important;
+  font-weight: 800;
+  letter-spacing: -0.015em;
+  color: #0f172a;
+  line-height: 1.3;
+}
+
+#rcTabPane h4 {
+  font-family: 'Plus Jakarta Sans', 'Inter', sans-serif;
+  font-size: 15.5px !important;
+  font-weight: 700;
+  color: #0f172a;
+  line-height: 1.35;
+}
+
+#rcTabPane .muted,
+#rcTabPane p.muted {
+  font-size: 13.5px !important;
+  color: #475569;
+  line-height: 1.55;
+}
+
+#rcTabPane .field-lbl {
+  display: block;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #334155;
+  margin-bottom: 6px;
+}
+
+#rcTabPane .input,
+#rcTabPane select.input,
+#rcTabPane textarea.input {
+  width: 100%;
+  font-size: 14px;
+  padding: 10px 13px;
+  border-radius: 10px;
+  border: 1.5px solid #cbd5e1;
+  background: #ffffff;
+  color: #0f172a;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+#rcTabPane .input:focus,
+#rcTabPane select.input:focus,
+#rcTabPane textarea.input:focus {
+  outline: none;
+  border-color: #ea580c;
+  box-shadow: 0 0 0 3px rgba(234, 88, 12, 0.14);
+}
+
+#rcTabPane code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, monospace;
+  font-size: 12.5px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: #f1f5f9;
+  color: #0f172a;
+}
+
+#rcTabPane pre {
+  font-size: 13px !important;
+  line-height: 1.55;
+  padding: 14px 16px !important;
+  border-radius: 12px !important;
+}
+
+#rcTabPane pre code {
+  background: transparent;
+  color: inherit;
+  padding: 0;
+}
+
+#rcTabPane .badge {
+  font-size: 12px;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 999px;
+  line-height: 1.2;
+}
+
+#rcTabPane .btn {
+  font-size: 13.5px;
+  font-weight: 600;
+  border-radius: 10px;
+  padding: 9px 15px;
+  min-height: 38px;
+}
+
+#rcTabPane .btn.sm {
+  font-size: 12.5px;
+  padding: 6px 12px;
+  min-height: 32px;
+  border-radius: 8px;
+}
+
+/* Crisp Readable Tables across All Inner Tabs */
+#rcTabPane .table-wrap {
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  overflow-x: auto;
+  background: #ffffff;
+}
+
+#rcTabPane .table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13.5px;
+}
+
+#rcTabPane .table thead th {
+  background: #f8fafc;
+  color: #475569;
+  font-size: 11.5px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  padding: 12px 14px;
+  border-bottom: 1px solid #e2e8f0;
+  text-align: left;
+  white-space: nowrap;
+}
+
+#rcTabPane .table tbody td {
+  padding: 13px 14px;
+  border-bottom: 1px solid #f1f5f9;
+  vertical-align: middle;
+  color: #0f172a;
+  font-size: 13.5px;
+}
+
+#rcTabPane .table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+#rcTabPane .table tbody tr:hover {
+  background: #fffaf5;
+}
+
+/* Stage Rows, AI Report Cards & Level Pills */
+#rcTabPane .rc-stage-row {
+  padding: 11px 14px;
+  border-radius: 11px;
+  font-size: 13.5px;
+}
+
+#rcTabPane .rc-stage-num {
+  width: 26px;
+  height: 26px;
+  font-size: 12px;
+}
+
+#rcTabPane .ai-report-card {
+  padding: 16px 18px;
+  border-radius: 14px;
+  background: #f8fafc;
+}
+
+#rcTabPane .ai-sec-title {
+  font-size: 13px;
+  margin-bottom: 8px;
+}
+
+#rcTabPane .ai-list-item,
+#rcTabPane .ai-step-list {
+  font-size: 13.5px;
+  line-height: 1.55;
+}
+
+#rcTabPane .rc-level-pill {
+  font-size: 12px;
+  font-weight: 700;
+  padding: 4px 10px;
+  border-radius: 999px;
+}
+
+/* ============================================================================
+   PLATFORM INTEGRATIONS HUB — ALL SIDEBAR & INNER SCREENS UI POLISH
+   Covers Connectors & Versions, Capability Matrix, Import Review & AI Map,
+   Live Sync & Outbox, Order Routing & Review, Serviceability Zones,
+   AI Usage & Alerts, Overview, Configuration & Auth, Data & Geo Mapping,
+   Synchronization, Health & Logs, and Finance & Controls.
+   ============================================================================ */
+.pi-shell {
+  gap: 18px;
+  align-items: flex-start;
+}
+
+/* Left Sidebar Navigation Polish */
+.pi-sidebar {
+  border-radius: 16px;
+  border: 1px solid #e2e8f0;
+  box-shadow: 0 2px 12px rgba(15, 23, 42, 0.04);
+  background: #ffffff;
+}
+
+.pi-sidebar-head {
+  padding: 16px 16px 12px;
+  border-bottom: 1px solid #f1f5f9;
+}
+
+.pi-sidebar-head .pi-kicker {
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  color: #ea580c;
+}
+
+.pi-sidebar-head h3 {
+  font-family: 'Plus Jakarta Sans', 'Inter', sans-serif;
+  font-size: 17px !important;
+  font-weight: 800;
+  color: #0f172a;
+}
+
+#piScreenFilter {
+  font-size: 13px !important;
+  padding: 9px 12px !important;
+  border: 1.5px solid #e2e8f0 !important;
+  border-radius: 10px !important;
+  background: #f8fafc;
+  color: #0f172a;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
+}
+
+#piScreenFilter:focus {
+  outline: none;
+  background: #ffffff;
+  border-color: #ea580c !important;
+  box-shadow: 0 0 0 3px rgba(234, 88, 12, 0.12);
+}
+
+.pi-acc-btn {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #475569;
+  padding: 9px 12px;
+  border-radius: 10px;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.pi-acc-btn:hover {
+  background: #f8fafc;
+  color: #0f172a;
+}
+
+.pi-nav-item {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: #334155;
+  padding: 9px 12px;
+  border-radius: 10px;
+  gap: 9px;
+  line-height: 1.3;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.pi-nav-item:hover {
+  background: #f8fafc;
+  color: #0f172a;
+}
+
+.pi-nav-item.active {
+  background: #fff7ed;
+  color: #c2410c;
+  font-weight: 700;
+  box-shadow: inset 3px 0 0 #ea580c;
+}
+
+.pi-nav-item .pi-ic {
+  font-size: 15px;
+  line-height: 1;
+}
+
+.pi-pill-mini {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: #f1f5f9;
+  color: #475569;
+}
+
+.pi-nav-item.active .pi-pill-mini {
+  background: #ffedd5;
+  color: #c2410c;
+}
+
+/* Context Header Bar */
+.pi-context-bar {
+  padding: 15px 20px !important;
+  border-radius: 16px !important;
+  border: 1px solid #e2e8f0 !important;
+  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04) !important;
+  margin-bottom: 16px !important;
+  background: #ffffff;
+}
+
+.pi-context-bar h2 {
+  font-family: 'Plus Jakarta Sans', 'Inter', sans-serif;
+  font-size: 20px !important;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: #0f172a;
+}
+
+#piPlatformPicker {
+  font-size: 13.5px !important;
+  padding: 8px 12px !important;
+  border: 1.5px solid #cbd5e1 !important;
+  border-radius: 10px !important;
+  color: #0f172a;
+  background: #ffffff;
+}
+
+/* All Inner Screens inside .pi-main */
+.pi-main {
+  font-size: 14px;
+  color: #0f172a;
+  line-height: 1.55;
+}
+
+.pi-main .card,
+.pi-main .card.card-pad {
+  padding: 20px 22px;
+  border-radius: 16px;
+  border: 1px solid #e2e8f0;
+  box-shadow: 0 2px 12px rgba(15, 23, 42, 0.04);
+}
+
+.pi-main h2 {
+  font-family: 'Plus Jakarta Sans', 'Inter', sans-serif;
+  font-size: 21px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: #0f172a;
+}
+
+.pi-main h3 {
+  font-family: 'Plus Jakarta Sans', 'Inter', sans-serif;
+  font-size: 18px;
+  font-weight: 800;
+  letter-spacing: -0.015em;
+  color: #0f172a;
+  line-height: 1.3;
+}
+
+.pi-main h4 {
+  font-family: 'Plus Jakarta Sans', 'Inter', sans-serif;
+  font-size: 15.5px;
+  font-weight: 700;
+  color: #0f172a;
+  line-height: 1.35;
+}
+
+.pi-main .muted,
+.pi-main p.muted,
+.pi-main small.muted {
+  font-size: 13.5px;
+  color: #475569;
+  line-height: 1.55;
+}
+
+/* KPI Cards across Enterprise & Overview Screens */
+.pi-main .pi-kpi,
+.pi-main .kpi-card {
+  padding: 16px 18px;
+  border-radius: 14px;
+  border: 1px solid #e2e8f0;
+  background: #ffffff;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.03);
+}
+
+.pi-main .pi-kpi-val,
+.pi-main .kpi-val {
+  font-family: 'Plus Jakarta Sans', 'Inter', sans-serif;
+  font-size: 26px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: #0f172a;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.15;
+}
+
+.pi-main .pi-kpi-lbl,
+.pi-main .kpi-lbl {
+  font-size: 12px;
+  font-weight: 700;
+  color: #64748b;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  margin-top: 5px;
+}
+
+/* Form Controls across Add/Edit Platform, Auth, Mapping, Sync, Controls */
+.pi-main label,
+.pi-main .field-lbl {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #334155;
+}
+
+.pi-main input:not([type="checkbox"]):not([type="radio"]),
+.pi-main select,
+.pi-main textarea,
+.pi-main .input {
+  font-size: 14px;
+  padding: 10px 13px;
+  border-radius: 10px;
+  border: 1.5px solid #cbd5e1;
+  background: #ffffff;
+  color: #0f172a;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.pi-main input:not([type="checkbox"]):not([type="radio"]):focus,
+.pi-main select:focus,
+.pi-main textarea:focus,
+.pi-main .input:focus {
+  outline: none;
+  border-color: #ea580c;
+  box-shadow: 0 0 0 3px rgba(234, 88, 12, 0.14);
+}
+
+/* Buttons & Badges */
+.pi-main .btn {
+  font-size: 13.5px;
+  font-weight: 600;
+  border-radius: 10px;
+  padding: 9px 15px;
+  min-height: 38px;
+}
+
+.pi-main .btn.sm {
+  font-size: 12.5px;
+  padding: 6px 12px;
+  min-height: 32px;
+  border-radius: 8px;
+}
+
+.pi-main .badge {
+  font-size: 12px;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 999px;
+  line-height: 1.2;
+}
+
+/* Code & Pre Blocks */
+.pi-main code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, monospace;
+  font-size: 12.5px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: #f1f5f9;
+  color: #0f172a;
+}
+
+.pi-main pre {
+  font-size: 13px;
+  line-height: 1.55;
+  padding: 14px 16px;
+  border-radius: 12px;
+}
+
+/* Crisp Readable Tables across ALL Platform Integrations Screens */
+.pi-main .table-wrap {
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  overflow-x: auto;
+  background: #ffffff;
+}
+
+.pi-main table,
+.pi-main .table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13.5px;
+}
+
+.pi-main table thead th,
+.pi-main .table thead th {
+  background: #f8fafc;
+  color: #475569;
+  font-size: 11.5px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  padding: 12px 14px;
+  border-bottom: 1px solid #e2e8f0;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.pi-main table tbody td,
+.pi-main .table tbody td {
+  padding: 13px 14px;
+  border-bottom: 1px solid #f1f5f9;
+  vertical-align: middle;
+  color: #0f172a;
+  font-size: 13.5px;
+}
+
+.pi-main table tbody tr:last-child td,
+.pi-main .table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.pi-main table tbody tr:hover,
+.pi-main .table tbody tr:hover {
+  background: #fffaf5;
+}

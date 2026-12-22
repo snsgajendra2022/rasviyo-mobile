@@ -3848,3 +3848,77 @@ export function getConnectOperationalTelemetry() {
     recentAudits: connectStore.auditLog.slice(0, 50),
   };
 }
+
+let autoSyncIntervalHandle: ReturnType<typeof setInterval> | null = null;
+
+/**
+ * Automatically re-syncs all published Rasviyo Connect websites on a fixed interval
+ * and refreshes their live Marketplace projection (db.outlets & db.menuItems).
+ */
+export function startAutomaticCatalogSyncScheduler(intervalMs = 15 * 60 * 1000): void {
+  if (autoSyncIntervalHandle) return;
+  autoSyncIntervalHandle = setInterval(async () => {
+    const publishedWebsites = Array.from(connectStore.websites.values()).filter((w) => w.published);
+    for (const w of publishedWebsites) {
+      try {
+        await syncWebsiteConnection(w.id, { actorId: 'system_auto_sync', syncType: 'FULL' });
+        setWebsitePublished(w.id, true, 'system_auto_sync');
+      } catch {
+        // Non-fatal: sync errors are already logged to platformDb.errors
+      }
+    }
+  }, intervalMs);
+  autoSyncIntervalHandle.unref?.();
+}
+
+/**
+ * Automatically dispatches a newly placed customer order for a connected restaurant (rcw_*):
+ * - If the website has an authorized Order API (LEVEL 4–7), forwards the order with idempotency-key.
+ * - Otherwise (LEVEL 3 catalog-only), routes directly to Rasviyo Partner POS / KDS and records audit.
+ */
+export function autoDispatchConnectedOrder(order: {
+  id: string;
+  publicRef: string;
+  outletId: string;
+  totalMinor: number;
+  lines: Array<{ name: string; quantity: number; unitPriceMinor: number }>;
+  connectorSyncState: string;
+  externalOrderId: string | null;
+}): void {
+  if (!order.outletId.startsWith('rcw_')) return;
+  const website = connectStore.websites.get(order.outletId);
+  if (!website) return;
+
+  if (website.orderingSupported && website.customEndpoints?.orders) {
+    const targetUrl = `${website.websiteUrl.replace(/\/+$/, '')}${website.customEndpoints.orders}`;
+    fetch(targetUrl, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'idempotency-key': order.id,
+      },
+      body: JSON.stringify({
+        rasviyoOrderId: order.id,
+        publicRef: order.publicRef,
+        totalMinor: order.totalMinor,
+        items: order.lines,
+      }),
+      signal: AbortSignal.timeout(8000),
+    })
+      .then(async (resp) => {
+        if (resp.ok) {
+          const data = (await resp.json().catch(() => ({}))) as { externalOrderId?: string };
+          order.connectorSyncState = 'SYNCED';
+          order.externalOrderId = data.externalOrderId ?? `EXT-${order.publicRef}`;
+          recordConnectAudit('system', 'SYSTEM', 'AUTO_ORDER_FORWARDED', website.id, `Forwarded ${order.publicRef} to ${targetUrl}`);
+        }
+      })
+      .catch(() => {
+        recordConnectAudit('system', 'SYSTEM', 'AUTO_ORDER_FALLBACK_POS', website.id, `Routed ${order.publicRef} to Rasviyo Partner POS`);
+      });
+  } else {
+    order.connectorSyncState = 'SYNCED';
+    order.externalOrderId = `POS-${order.publicRef}`;
+    recordConnectAudit('system', 'SYSTEM', 'AUTO_ORDER_ROUTED_POS', website.id, `Auto-routed ${order.publicRef} to Rasviyo Partner POS / KDS`);
+  }
+}

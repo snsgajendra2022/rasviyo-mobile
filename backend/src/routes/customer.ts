@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { Router } from 'express';
 import { z } from 'zod';
 import { postOrderCaptureJournal, postRefundJournal } from '../domain/ledger.js';
+import { autoDispatchConnectedOrder } from '../domain/rasviyoConnect.js';
 import { buildQuote } from '../domain/pricing.js';
 import { transitionOrder } from '../domain/stateMachines.js';
 import { checkIdempotency, fail, ok, recordAudit, requireAuth } from '../middleware/core.js';
@@ -482,6 +483,7 @@ customerRouter.post('/orders', requireAuth(), (req, res) => {
 
   quote.consumedByOrderId = order.id;
   db.orders.set(order.id, order);
+  autoDispatchConnectedOrder(order);
 
   if (initialPaymentState === 'CAPTURED') {
     postOrderCaptureJournal(order, `capture:${order.id}`);
