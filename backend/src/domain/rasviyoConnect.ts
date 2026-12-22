@@ -1395,6 +1395,9 @@ export async function authorizeWebsiteConnection(params: {
   const isOAuthPendingAllowed =
     (integrationMode === 'OFFICIAL_MCP' || authMethod === 'OAUTH2_PKCE' || authMethod === 'OAUTH2') && !effectiveCredential;
 
+  const isAiAssistedPendingAllowed =
+    params.integrationMode === 'AI_ASSISTED' && !effectiveCredential && !effectiveApiKey;
+
   let rawApiKey: string;
   let rawApiSecret: string;
   let rawWebhookSecret: string;
@@ -1456,6 +1459,12 @@ export async function authorizeWebsiteConnection(params: {
     // Register OAuth/MCP connector in AUTHORIZATION_REQUIRED state until OAuth 2.1 PKCE token exchange completes
     rawApiKey = effectiveApiKey || `${providerProfile.id}_oauth_pending`;
     rawApiSecret = `no_secret_required:oauth_pending:${id}`;
+    rawWebhookSecret = params.webhookSecret?.trim() || generateConnectWebhookSecret256();
+    credentialSource = 'PROVIDER_ISSUED';
+  } else if (isAiAssistedPendingAllowed) {
+    // AI-Assisted onboarding separates discovery from provider-specific authorization (never fabricates keys)
+    rawApiKey = 'ai_assisted_auth_pending';
+    rawApiSecret = `no_secret_required:ai_pending:${id}`;
     rawWebhookSecret = params.webhookSecret?.trim() || generateConnectWebhookSecret256();
     credentialSource = 'PROVIDER_ISSUED';
   } else if (authMethod === 'API_KEY' && effectiveApiKey.length >= 6) {

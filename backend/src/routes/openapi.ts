@@ -473,6 +473,38 @@ export const OPENAPI_SPEC = {
         responses: { '200': { description: 'Notifications list' } },
       },
     },
+    '/admin/connect/autonomous/start': {
+      post: {
+        tags: ['Rasviyo AI Connect — Autonomous URL-First Engine'],
+        summary: 'Enter only Restaurant Website URL -> runs 12 live autonomous stages (discovery, strategy ranking, auth orchestration, LEVEL 0-7 classification, menu import, verification & sync)',
+        security: [{ BearerAuth: [] }],
+        responses: { '201': { description: 'Autonomous connection completed' }, '200': { description: 'Paused for minimal merchant authorization or fallback ready' } },
+      },
+    },
+    '/admin/connect/autonomous/runs': {
+      get: {
+        tags: ['Rasviyo AI Connect — Autonomous URL-First Engine'],
+        summary: 'Control center summary: autonomous runs, LEVEL 0-7 distribution, consents, reusable connector history & self-healing events',
+        security: [{ BearerAuth: [] }],
+        responses: { '200': { description: 'Autonomous control center summary' } },
+      },
+    },
+    '/admin/connect/autonomous/runs/{runId}/resume': {
+      post: {
+        tags: ['Rasviyo AI Connect — Autonomous URL-First Engine'],
+        summary: 'Resume an autonomous connection automatically after minimal merchant authorization or consent',
+        security: [{ BearerAuth: [] }],
+        responses: { '200': { description: 'Resumed autonomous run result' } },
+      },
+    },
+    '/admin/connect/autonomous/self-heal': {
+      post: {
+        tags: ['Rasviyo AI Connect — Autonomous URL-First Engine'],
+        summary: 'Run self-healing recovery (token refresh, DLQ replay, rate-limit backoff, lease reset, soft-delete, or human escalation)',
+        security: [{ BearerAuth: [] }],
+        responses: { '201': { description: 'Self-healing event record' } },
+      },
+    },
     '/partner/marketplace/settings': {
       get: {
         tags: ['Khana Khajana — Native Rasviyo Marketplace'],

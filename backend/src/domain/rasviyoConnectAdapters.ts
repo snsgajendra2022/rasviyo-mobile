@@ -644,8 +644,11 @@ export async function fetchV4AdapterCatalog(cfg: V4AdapterConfig): Promise<Conne
       ...headers,
       ...(token ? { 'x-shopify-access-token': token } : {}),
     };
-    const url = `${origin}${cfg.customEndpoints?.catalog || '/admin/api/2025-01/products.json?limit=100'}`;
-    const resp = await fetch(url, { headers: shopHeaders, signal: AbortSignal.timeout(10000) });
+    const primaryUrl = `${origin}${cfg.customEndpoints?.catalog || '/admin/api/2025-01/products.json?limit=100'}`;
+    let resp = await fetch(primaryUrl, { headers: shopHeaders, signal: AbortSignal.timeout(10000) });
+    if (resp.status === 404 && !cfg.customEndpoints?.catalog) {
+      resp = await fetch(`${origin}/products.json?limit=100`, { headers: shopHeaders, signal: AbortSignal.timeout(10000) });
+    }
     if (!resp.ok) {
       const err = new Error(`Shopify API returned HTTP ${resp.status}`) as Error & { httpStatus?: number };
       err.httpStatus = resp.status;
@@ -675,7 +678,7 @@ export async function fetchV4AdapterCatalog(cfg: V4AdapterConfig): Promise<Conne
       throw err;
     }
     const body = (await resp.json()) as { data?: Record<string, unknown> };
-    const list = (body.data?.menuItems ?? body.data?.products ?? body.data?.items ?? []) as Record<string, unknown>[];
+    const list = (body.data?.menuItems ?? body.data?.menu ?? body.data?.products ?? body.data?.items ?? []) as Record<string, unknown>[];
     return normalizeExternalProductsToCatalog({
       merchantName: cfg.merchantName,
       websiteUrl: origin,

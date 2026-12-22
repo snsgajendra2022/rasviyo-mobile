@@ -44,7 +44,7 @@
 
   const SCREENS = [
     // Primary Workspaces (Pinned Open)
-    { id: 'rasviyo-connect', icon: '🌐', group: 'Connect & MCP', title: 'Website Connect', badge: 'V4' },
+    { id: 'rasviyo-connect', icon: '✨', group: 'Connect & MCP', title: 'AI Connect', badge: 'AUTO' },
     { id: 'onboarding-9step', icon: '🧭', group: 'Enterprise AI Connect', title: '9-Step Onboarding', badge: '9' },
     { id: 'connector-marketplace', icon: '🔌', group: 'Enterprise AI Connect', title: 'Connectors & Versions', badge: '23' },
     { id: 'capability-matrix', icon: '✅', group: 'Enterprise AI Connect', title: 'Capability Matrix', badge: '17' },

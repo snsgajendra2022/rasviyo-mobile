@@ -79,6 +79,15 @@ import {
   type EnterpriseOrderState,
   type EnterpriseSyncType,
 } from '../domain/enterpriseConnectEngine.js';
+import {
+  autonomousStore,
+  getAutonomousControlCenterSummary,
+  grantMerchantConsent,
+  resumeAutonomousConnection,
+  startAutonomousConnection,
+  triggerSelfHealingIncident,
+  type SelfHealingIncidentType,
+} from '../domain/autonomousConnect.js';
 
 export const rasviyoConnectRouter = Router();
 
@@ -1124,4 +1133,140 @@ rasviyoConnectRouter.post('/admin/connect/notifications/:id/acknowledge', requir
   if (!n) return fail(req, res, 404, 'NOTIFICATION_NOT_FOUND', 'Notification not found.');
   n.acknowledged = true;
   return ok(req, res, n);
+});
+
+// ==================== 11. AUTONOMOUS URL-FIRST INTEGRATION ENGINE ====================
+
+/** Single-input URL-first autonomous connection — no manual dropdowns required */
+rasviyoConnectRouter.post('/admin/connect/autonomous/start', requireAuth([...ADMIN_ROLES]), async (req, res) => {
+  const parsed = z
+    .object({
+      websiteUrl: z.string().url(),
+      overrides: z
+        .object({
+          merchantName: z.string().optional(),
+          integrationMode: z.string().optional(),
+          authMethod: z.string().optional(),
+          apiKey: z.string().optional(),
+          apiSecret: z.string().optional(),
+          bearerToken: z.string().optional(),
+          oauthAccessToken: z.string().optional(),
+          consumerKey: z.string().optional(),
+          consumerSecret: z.string().optional(),
+          feedUrl: z.string().url().optional(),
+          customEndpoints: z
+            .object({
+              catalog: z.string().optional(),
+              orders: z.string().optional(),
+              quote: z.string().optional(),
+              graphql: z.string().optional(),
+            })
+            .optional(),
+          autoPublish: z.boolean().optional(),
+        })
+        .optional(),
+    })
+    .safeParse(req.body ?? {});
+  if (!parsed.success) {
+    return fail(req, res, 400, 'INVALID_URL', 'Provide a valid restaurant websiteUrl (e.g. https://restaurant.com).');
+  }
+  try {
+    const run = await startAutonomousConnection({
+      websiteUrl: parsed.data.websiteUrl,
+      overrides: parsed.data.overrides as Parameters<typeof startAutonomousConnection>[0]['overrides'],
+      actorId: req.user!.id,
+      actorRole: req.user!.roles[0] ?? 'SUPER_ADMIN',
+      rasviyoPublicBaseUrl: `${req.protocol}://${req.get('host')}`,
+    });
+    return ok(req, res, run, run.status === 'COMPLETED' ? 201 : 200);
+  } catch (err) {
+    return handleConnectError(req, res, err);
+  }
+});
+
+rasviyoConnectRouter.get('/admin/connect/autonomous/runs', requireAuth([...ADMIN_ROLES]), (req, res) => {
+  return ok(req, res, getAutonomousControlCenterSummary());
+});
+
+rasviyoConnectRouter.get('/admin/connect/autonomous/runs/:runId', requireAuth([...ADMIN_ROLES]), (req, res) => {
+  const run = autonomousStore.runs.get(String(req.params.runId));
+  if (!run) return fail(req, res, 404, 'RUN_NOT_FOUND', 'Autonomous connection run not found.');
+  return ok(req, res, run);
+});
+
+rasviyoConnectRouter.post('/admin/connect/autonomous/runs/:runId/resume', requireAuth([...ADMIN_ROLES]), async (req, res) => {
+  const parsed = z
+    .object({
+      apiKey: z.string().optional(),
+      apiSecret: z.string().optional(),
+      bearerToken: z.string().optional(),
+      oauthAccessToken: z.string().optional(),
+      consumerKey: z.string().optional(),
+      consumerSecret: z.string().optional(),
+      feedUrl: z.string().url().optional(),
+      grantMerchantConsent: z.boolean().optional(),
+      autoPublish: z.boolean().optional(),
+    })
+    .safeParse(req.body ?? {});
+  if (!parsed.success) return fail(req, res, 400, 'INVALID_RESUME_PAYLOAD', parsed.error.issues.map((i) => i.message).join('; '));
+  try {
+    const run = await resumeAutonomousConnection({
+      runId: String(req.params.runId),
+      ...parsed.data,
+      actorId: req.user!.id,
+      actorRole: req.user!.roles[0] ?? 'SUPER_ADMIN',
+      rasviyoPublicBaseUrl: `${req.protocol}://${req.get('host')}`,
+    });
+    return ok(req, res, run);
+  } catch (err) {
+    return handleConnectError(req, res, err);
+  }
+});
+
+rasviyoConnectRouter.post('/admin/connect/autonomous/consent', requireAuth([...ADMIN_ROLES]), (req, res) => {
+  const parsed = z
+    .object({
+      verifiedDomain: z.string().min(3),
+      outletId: z.string().nullable().optional(),
+      domainVerificationMethod: z
+        .enum(['FIRST_PARTY_OWNED', 'DNS_TXT', 'WELL_KNOWN_TOKEN', 'MERCHANT_PORTAL_SIGNIN'])
+        .default('MERCHANT_PORTAL_SIGNIN'),
+      consentScope: z.array(z.string()).optional(),
+      autoPublishApproved: z.boolean().default(false),
+    })
+    .safeParse(req.body ?? {});
+  if (!parsed.success) return fail(req, res, 400, 'INVALID_CONSENT', 'Provide verifiedDomain and verification method.');
+  const rec = grantMerchantConsent({ ...parsed.data, grantedBy: req.user!.id });
+  recordConnectAudit(req.user!.id, req.user!.roles[0] ?? 'SUPER_ADMIN', 'MERCHANT_CONSENT_GRANTED', `Verified consent for ${rec.verifiedDomain} (${rec.domainVerificationMethod})`);
+  return ok(req, res, rec, 201);
+});
+
+rasviyoConnectRouter.post('/admin/connect/autonomous/self-heal', requireAuth([...ADMIN_ROLES]), (req, res) => {
+  const parsed = z
+    .object({
+      websiteId: z.string().min(2),
+      incidentType: z.enum([
+        'EXPIRED_REFRESHABLE_TOKEN',
+        'TRANSIENT_NETWORK_FAILURE',
+        'PROVIDER_OUTAGE',
+        'RATE_LIMIT_429',
+        'FAILED_SYNC_JOB',
+        'DUPLICATE_WEBHOOK',
+        'SCHEMA_MAPPING_DRIFT',
+        'EXPIRED_CONNECTOR_LEASE',
+        'INVALID_SYNC_CHECKPOINT',
+        'MISSING_EXTERNAL_RECORDS',
+        'INCONSISTENT_ORDER_STATUS',
+        'UNKNOWN_ERROR',
+      ]),
+      details: z.record(z.unknown()).optional(),
+    })
+    .safeParse(req.body ?? {});
+  if (!parsed.success) return fail(req, res, 400, 'INVALID_SELF_HEAL', 'Provide websiteId and incidentType.');
+  const ev = triggerSelfHealingIncident({
+    websiteId: parsed.data.websiteId,
+    incidentType: parsed.data.incidentType as SelfHealingIncidentType,
+    details: parsed.data.details,
+  });
+  return ok(req, res, ev, 201);
 });
