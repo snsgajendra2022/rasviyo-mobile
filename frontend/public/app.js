@@ -913,13 +913,33 @@ async function renderOrders(root) {
 
 let posActiveSection = 'orders';
 let posSelectedOutlet = 'ALL';
+let posPollTimer = null;
 
 async function renderPartner(root) {
+  if (posPollTimer) {
+    clearInterval(posPollTimer);
+    posPollTimer = null;
+  }
   const [outlets, orders, connections] = await Promise.all([
     api('/partner/outlets', { user: 'u_partner_1' }),
     api(`/partner/orders?outletId=${encodeURIComponent(posSelectedOutlet)}`, { user: 'u_partner_1' }),
     api('/partner/integrations/connections', { user: 'u_partner_1' }),
   ]);
+
+  const selectedOutletObj = outlets.find((o) => o.id === posSelectedOutlet);
+  const terminalLabel =
+    posSelectedOutlet === 'ALL'
+      ? `All Restaurants (${outlets.length}) · Live Terminal`
+      : `${selectedOutletObj?.name || 'Restaurant'} · Live Terminal`;
+
+  posPollTimer = setInterval(() => {
+    if (state.view === 'partner' && posActiveSection === 'orders') {
+      renderPartner(root);
+    } else if (posPollTimer) {
+      clearInterval(posPollTimer);
+      posPollTimer = null;
+    }
+  }, 6000);
 
   const incomingCount = orders.filter((o) => o.orderState === 'SUBMITTED').length;
   const prepCount = orders.filter((o) => o.orderState === 'ACCEPTED' || o.orderState === 'PREPARING').length;
@@ -931,7 +951,7 @@ async function renderPartner(root) {
         <div class="pos-sidebar-head">
           <div class="pi-kicker">RASVIYO POS &amp; KDS</div>
           <h3 style="margin:2px 0 0">Restaurant POS</h3>
-          <p class="muted" style="font-size:12px;margin:2px 0 0">${outlets[0]?.name || 'Gwalior Zaika'} · Live Terminal</p>
+          <p class="muted" style="font-size:12px;margin:2px 0 0">${terminalLabel}</p>
         </div>
 
         <nav class="pos-nav" aria-label="POS Side Menu">

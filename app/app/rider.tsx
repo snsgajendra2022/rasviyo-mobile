@@ -30,9 +30,10 @@ export default function RiderAppScreen() {
   const [pickupCode, setPickupCode] = useState('');
   const [deliveryOtp, setDeliveryOtp] = useState('');
   const [loading, setLoading] = useState(false);
+  const [banner, setBanner] = useState<{ type: 'error' | 'success'; text: string } | null>(null);
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  const load = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const [me, off, job] = await Promise.all([
         apiRequest<any>('/rider/me', { asDemoUser: 'u_rider_1' }),
@@ -42,17 +43,21 @@ export default function RiderAppScreen() {
       setRider(me);
       setOffers(off);
       setActiveJob(job);
-      if (job?.pickupCode && !pickupCode) setPickupCode(job.pickupCode);
-      if (job?.deliveryOtp && !deliveryOtp) setDeliveryOtp(job.deliveryOtp);
+      if (job?.pickupCode) setPickupCode((prev) => prev || job.pickupCode);
+      if (job?.deliveryOtp) setDeliveryOtp((prev) => prev || job.deliveryOtp);
     } catch (e: any) {
-      Alert.alert(t(locale, 'riderError'), e.message);
+      if (!silent) Alert.alert(t(locale, 'riderError'), e.message);
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
-  }, [pickupCode, deliveryOtp, locale]);
+  }, [locale]);
 
   useEffect(() => {
     load();
+    const timer = setInterval(() => {
+      load(true);
+    }, 6000);
+    return () => clearInterval(timer);
   }, [load]);
 
   const toggleOnline = async () => {
@@ -80,35 +85,43 @@ export default function RiderAppScreen() {
 
   const verifyPickup = async () => {
     if (!activeJob) return;
+    setBanner(null);
     try {
       await apiRequest(`/rider/jobs/${activeJob.id}/verify-pickup`, {
         method: 'POST',
         asDemoUser: 'u_rider_1',
-        body: { pickupCode },
+        body: { pickupCode: pickupCode.trim() },
       });
+      setBanner({ type: 'success', text: 'Pickup verified! Proceed to customer delivery.' });
       load();
     } catch (e: any) {
-      Alert.alert(t(locale, 'pickupVerificationFailed'), e.message);
+      const msg = e?.message || 'Pickup verification code does not match.';
+      setBanner({ type: 'error', text: msg });
+      Alert.alert(t(locale, 'pickupVerificationFailed'), msg);
     }
   };
 
   const completeDrop = async () => {
     if (!activeJob) return;
+    setBanner(null);
     try {
       await apiRequest(`/rider/jobs/${activeJob.id}/complete`, {
         method: 'POST',
         asDemoUser: 'u_rider_1',
         body: {
-          otp: deliveryOtp,
+          otp: deliveryOtp.trim(),
           cashCollectedMinor: activeJob.paymentMethod === 'COD' ? activeJob.totalMinor : 0,
         },
       });
       setPickupCode('');
       setDeliveryOtp('');
+      setBanner({ type: 'success', text: t(locale, 'deliveryCompletedBody') });
       Alert.alert(t(locale, 'deliveryCompletedTitle'), t(locale, 'deliveryCompletedBody'));
       load();
     } catch (e: any) {
-      Alert.alert(t(locale, 'completionFailed'), e.message);
+      const msg = e?.message || 'Delivery OTP verification failed.';
+      setBanner({ type: 'error', text: msg });
+      Alert.alert(t(locale, 'completionFailed'), msg);
     }
   };
 
@@ -133,6 +146,31 @@ export default function RiderAppScreen() {
           </Pressable>
         )}
       </View>
+
+      {banner && (
+        <View
+          style={{
+            marginHorizontal: 16,
+            marginTop: 8,
+            padding: 12,
+            borderRadius: 10,
+            backgroundColor: banner.type === 'error' ? '#FEE2E2' : '#DCFCE7',
+            borderWidth: 1,
+            borderColor: banner.type === 'error' ? '#EF4444' : '#22C55E',
+            flexDirection: 'row',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+          }}
+        >
+          <Text style={{ color: banner.type === 'error' ? '#991B1B' : '#166534', fontWeight: '600', flex: 1 }}>
+            {banner.type === 'error' ? '⚠️ ' : '✅ '}
+            {banner.text}
+          </Text>
+          <Pressable onPress={() => setBanner(null)} style={{ paddingLeft: 10 }}>
+            <Ionicons name="close" size={18} color={banner.type === 'error' ? '#991B1B' : '#166534'} />
+          </Pressable>
+        </View>
+      )}
 
       <ScrollView
         style={{ flex: 1 }}

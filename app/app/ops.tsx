@@ -46,6 +46,10 @@ export default function OpsConsoleScreen() {
 
   useEffect(() => {
     load();
+    const timer = setInterval(() => {
+      load();
+    }, 8000);
+    return () => clearInterval(timer);
   }, [load]);
 
   const resolveConflict = async (id: string) => {

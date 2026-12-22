@@ -16,7 +16,7 @@ export default function PartnerPortalScreen() {
   const router = useRouter();
   const { locale } = useApp();
   const [outlets, setOutlets] = useState<any[]>([]);
-  const [selectedOutletId, setSelectedOutletId] = useState('r1');
+  const [selectedOutletId, setSelectedOutletId] = useState('ALL');
   const [orders, setOrders] = useState<any[]>([]);
   const [reservations, setReservations] = useState<any[]>([]);
   const [connections, setConnections] = useState<any[]>([]);
@@ -24,30 +24,35 @@ export default function PartnerPortalScreen() {
   const [orderFilter, setOrderFilter] = useState<'ALL' | 'SUBMITTED' | 'ACCEPTED' | 'PREPARING' | 'READY_FOR_PICKUP'>('ALL');
   const [loading, setLoading] = useState(false);
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  const load = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
-      const [outRes, ordRes, resData, connRes] = await Promise.all([
+      const [outRes, ordRes, connRes] = await Promise.all([
         apiRequest<any[]>('/partner/outlets', { asDemoUser: 'u_partner_1' }),
-        apiRequest<any[]>(`/partner/outlets/${selectedOutletId}/orders`, { asDemoUser: 'u_partner_1' }),
-        apiRequest<{ reservations: any[] }>(`/partner/outlets/${selectedOutletId}/reservations`, {
-          asDemoUser: 'u_partner_1',
-        }),
+        apiRequest<any[]>(`/partner/orders?outletId=${encodeURIComponent(selectedOutletId)}`, { asDemoUser: 'u_partner_1' }),
         apiRequest<any[]>('/partner/integrations/connections', { asDemoUser: 'u_partner_1' }),
       ]);
+      const resOutlet = selectedOutletId === 'ALL' ? outRes[0]?.id : selectedOutletId;
+      const resData = resOutlet
+        ? await apiRequest<{ reservations: any[] }>(`/partner/outlets/${resOutlet}/reservations`, {
+            asDemoUser: 'u_partner_1',
+          }).catch(() => ({ reservations: [] }))
+        : { reservations: [] };
       setOutlets(outRes);
       setOrders(ordRes);
       setReservations(resData.reservations);
       setConnections(connRes);
     } catch (e: any) {
-      Alert.alert(t(locale, 'partnerLoadError'), e.message);
+      if (!silent) Alert.alert(t(locale, 'partnerLoadError'), e.message);
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, [selectedOutletId, locale]);
 
   useEffect(() => {
     load();
+    const timer = setInterval(() => load(true), 6000);
+    return () => clearInterval(timer);
   }, [load]);
 
   const currentOutlet = outlets.find((o) => o.id === selectedOutletId);
@@ -67,7 +72,7 @@ export default function PartnerPortalScreen() {
     load();
   };
 
-  const orderAction = async (orderId: string, action: 'accept' | 'reject' | 'start-preparation' | 'ready') => {
+  const orderAction = async (orderId: string, action: 'accept' | 'reject' | 'start-preparation' | 'ready' | 'dispatch' | 'deliver') => {
     try {
       await apiRequest(`/partner/orders/${orderId}/${action}`, {
         method: 'POST',
@@ -135,6 +140,14 @@ export default function PartnerPortalScreen() {
           style={s.outletScroll}
           contentContainerStyle={s.outletBar}
         >
+          <Pressable
+            style={[s.chip, selectedOutletId === 'ALL' && s.chipActive]}
+            onPress={() => setSelectedOutletId('ALL')}
+          >
+            <Text numberOfLines={1} style={[s.chipTxt, selectedOutletId === 'ALL' && { color: '#fff' }]}>
+              All Restaurants ({outlets.length})
+            </Text>
+          </Pressable>
           {outlets.map((o) => (
             <Pressable
               key={o.id}
@@ -204,12 +217,34 @@ export default function PartnerPortalScreen() {
             ) : filteredOrders.length === 0 ? (
               <View style={s.emptyCard}><Text style={s.emptyTitle}>No matching orders</Text><Text style={s.empty}>Try another status filter.</Text></View>
             ) : filteredOrders.map((o) => {
-              const nextAction = o.orderState === 'SUBMITTED' ? 'accept' : o.orderState === 'ACCEPTED' ? 'start-preparation' : o.orderState === 'PREPARING' ? 'ready' : null;
+              const nextAction =
+                o.orderState === 'SUBMITTED'
+                  ? 'accept'
+                  : o.orderState === 'ACCEPTED'
+                    ? 'start-preparation'
+                    : o.orderState === 'PREPARING'
+                      ? 'ready'
+                      : o.orderState === 'READY_FOR_PICKUP'
+                        ? 'dispatch'
+                        : o.orderState === 'PICKED_UP'
+                          ? 'deliver'
+                          : null;
+              const nextLabel =
+                nextAction === 'start-preparation'
+                  ? t(locale, 'startPreparing')
+                  : nextAction === 'ready'
+                    ? t(locale, 'markReadyForPickup')
+                    : nextAction === 'dispatch'
+                      ? 'Out for Delivery'
+                      : 'Mark Delivered';
               return (
                 <View key={o.id} style={s.orderCard}>
                   <View style={s.orderHeader}>
-                    <View><Text style={s.orderRef}>{o.publicRef}</Text><Text style={s.orderTime}>{o.createdAt ? new Date(o.createdAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : 'Just now'}</Text></View>
-                    <StatusBadge label={formatOrderStatus(o.orderState, locale)} tone={o.orderState === 'READY_FOR_PICKUP' ? 'success' : o.orderState === 'SUBMITTED' ? 'warning' : 'primary'} />
+                    <View>
+                      <Text style={s.orderRef}>{o.publicRef}{o.outletName ? ` · ${o.outletName}` : ''}</Text>
+                      <Text style={s.orderTime}>{o.createdAt ? new Date(o.createdAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : 'Just now'}</Text>
+                    </View>
+                    <StatusBadge label={formatOrderStatus(o.orderState, locale)} tone={o.orderState === 'DELIVERED' || o.orderState === 'READY_FOR_PICKUP' ? 'success' : o.orderState === 'SUBMITTED' ? 'warning' : 'primary'} />
                   </View>
                   <View style={s.orderDivider} />
                   <View style={s.itemList}>{o.lines.map((line: any) => (
@@ -224,9 +259,9 @@ export default function PartnerPortalScreen() {
                   {o.orderState === 'SUBMITTED' ? (
                     <View style={s.btnRow}><View style={{ flex: 1 }}><PrimaryButton label={t(locale, 'accept')} onPress={() => orderAction(o.id, 'accept')} /></View><Pressable style={s.rejectButton} onPress={() => orderAction(o.id, 'reject')}><Text style={s.rejectText}>{t(locale, 'reject')}</Text></Pressable></View>
                   ) : nextAction ? (
-                    <View style={s.actionButton}><PrimaryButton label={nextAction === 'start-preparation' ? t(locale, 'startPreparing') : t(locale, 'markReadyForPickup')} onPress={() => orderAction(o.id, nextAction)} /></View>
+                    <View style={s.actionButton}><PrimaryButton label={nextLabel} onPress={() => orderAction(o.id, nextAction)} /></View>
                   ) : (
-                    <View style={s.completedRow}><Ionicons name="checkmark-circle" size={17} color={colors.success} /><Text style={s.completedText}>Waiting for handoff</Text></View>
+                    <View style={s.completedRow}><Ionicons name="checkmark-circle" size={17} color={colors.success} /><Text style={s.completedText}>{o.orderState === 'DELIVERED' ? 'Delivered' : 'Completed'}</Text></View>
                   )}
                 </View>
               );

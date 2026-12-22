@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Image,
@@ -24,11 +24,23 @@ const MOODS = ['All', 'North Indian', 'South Indian', 'Biryani', 'Thali', 'Snack
  */
 export default function Home() {
   const router = useRouter();
-  const { locale, outlets, selectedAddress, favorites, toggleFavorite, loading, refreshAll } = useApp();
+  const { locale, user, outlets, selectedAddress, favorites, toggleFavorite, loading, refreshAll } = useApp();
   const [mode, setMode] = useState<'DELIVERY' | 'PICKUP' | 'DINE_IN'>('DELIVERY');
   const [mood, setMood] = useState('All');
   const [vegOnly, setVegOnly] = useState(false);
   const [sortBy, setSortBy] = useState<'rating' | 'eta' | 'fee'>('rating');
+
+  useEffect(() => {
+    const roles: string[] = user?.roles ?? [];
+    if (roles.includes('RIDER') && !roles.includes('SUPER_ADMIN')) {
+      router.replace('/rider');
+    } else if (
+      (roles.includes('PARTNER_OWNER') || roles.includes('PARTNER_MANAGER') || roles.includes('KITCHEN_STAFF')) &&
+      !roles.includes('SUPER_ADMIN')
+    ) {
+      router.replace('/partner');
+    }
+  }, [user, router]);
 
   const filtered = useMemo(() => {
     let list = outlets.filter((o) => {

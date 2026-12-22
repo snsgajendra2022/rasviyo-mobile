@@ -12,6 +12,18 @@ import { colors, radius } from '../src/theme';
 /**
  * C04–C05: Proper Password Login, Account Registration & Mobile OTP Verification (MySQL backed)
  */
+function routeForUserRoles(roles: string[] = []): '/rider' | '/partner' | '/ops' | '/home' {
+  if (roles.includes('RIDER') && !roles.includes('SUPER_ADMIN')) return '/rider';
+  if (
+    (roles.includes('PARTNER_OWNER') || roles.includes('PARTNER_MANAGER') || roles.includes('KITCHEN_STAFF')) &&
+    !roles.includes('SUPER_ADMIN')
+  ) {
+    return '/partner';
+  }
+  if (roles.includes('OPS_ADMIN') || roles.includes('SUPER_ADMIN')) return '/ops';
+  return '/home';
+}
+
 export default function LoginScreen() {
   const router = useRouter();
   const { locale, setSession } = useApp();
@@ -54,7 +66,7 @@ export default function LoginScreen() {
       }
       if ('accessToken' in res) {
         setSession(res.accessToken, res.user);
-        router.replace('/home');
+        router.replace(routeForUserRoles(res.user?.roles));
       }
     } catch (e: any) {
       Alert.alert(t(locale, 'signInFailed'), e.message);
@@ -73,7 +85,7 @@ export default function LoginScreen() {
       });
       setMfaChallengeId(null);
       setSession(res.accessToken, res.user);
-      router.replace('/home');
+      router.replace(routeForUserRoles(res.user?.roles));
     } catch (e: any) {
       Alert.alert(t(locale, 'verificationFailed'), e.message);
     } finally {
@@ -89,7 +101,7 @@ export default function LoginScreen() {
         body: { name, email, phone: regPhone, password: regPassword, role: 'CUSTOMER' },
       });
       setSession(res.accessToken, res.user);
-      router.replace('/home');
+      router.replace(routeForUserRoles(res.user?.roles));
     } catch (e: any) {
       Alert.alert(t(locale, 'registrationFailed'), e.message);
     } finally {
@@ -128,7 +140,7 @@ export default function LoginScreen() {
         body: { challengeId, code: otp },
       });
       setSession(res.accessToken, res.user);
-      router.replace('/home');
+      router.replace(routeForUserRoles(res.user?.roles));
     } catch (e: any) {
       Alert.alert(t(locale, 'verificationFailed'), e.message);
     } finally {
