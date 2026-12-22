@@ -2,7 +2,13 @@ import crypto from 'node:crypto';
 import { Router } from 'express';
 import { z } from 'zod';
 import { postOrderCaptureJournal, postRefundJournal } from '../domain/ledger.js';
-import { autoDispatchConnectedOrder } from '../domain/rasviyoConnect.js';
+import { autoDispatchConnectedOrder, connectStore } from '../domain/rasviyoConnect.js';
+import {
+  enqueueOrderSyncOutbox,
+  orderSyncStore,
+  processOrderSyncOutboxJob,
+  type OrderSource,
+} from '../domain/orderSyncEngine.js';
 import { buildQuote } from '../domain/pricing.js';
 import { transitionOrder } from '../domain/stateMachines.js';
 import { checkIdempotency, fail, ok, recordAudit, requireAuth } from '../middleware/core.js';
@@ -483,7 +489,29 @@ customerRouter.post('/orders', requireAuth(), (req, res) => {
 
   quote.consumedByOrderId = order.id;
   db.orders.set(order.id, order);
-  autoDispatchConnectedOrder(order);
+
+  const connectedWebsite = order.outletId.startsWith('rcw_') ? connectStore.websites.get(order.outletId) : undefined;
+  if (connectedWebsite) {
+    const rawSource = String(req.headers['x-rasviyo-order-source'] ?? req.body?.orderSource ?? 'RASVIYO_WEB').toUpperCase();
+    const orderSource: OrderSource =
+      rawSource === 'RASVIYO_MOBILE' || rawSource === 'WEBSITE' || rawSource === 'POS' || rawSource === 'QR_MENU'
+        ? rawSource
+        : 'RASVIYO_WEB';
+    const customerUser = db.users.get(req.user!.id);
+    const { outboxJob } = enqueueOrderSyncOutbox({
+      order,
+      website: connectedWebsite,
+      orderSource,
+      customerName: customerUser?.name,
+      customerPhone: customerUser?.phoneE164,
+      deliveryAddress: order.addressSnapshot?.line1,
+    });
+    if (outboxJob) {
+      processOrderSyncOutboxJob(outboxJob.id).catch(() => undefined);
+    }
+  } else {
+    autoDispatchConnectedOrder(order);
+  }
 
   if (initialPaymentState === 'CAPTURED') {
     postOrderCaptureJournal(order, `capture:${order.id}`);
@@ -496,6 +524,28 @@ customerRouter.post('/orders', requireAuth(), (req, res) => {
   const responsePayload = { data: order, meta: { requestId: req.requestId } };
   idem.save?.(201, responsePayload);
   return res.status(201).json(responsePayload);
+});
+
+customerRouter.get('/orders/:id/stream', requireAuth(), (req, res) => {
+  const order = db.orders.get(String(req.params.id));
+  if (!order) return fail(req, res, 404, 'ORDER_NOT_FOUND', 'Order not found.');
+  if (order.customerId !== req.user!.id && !req.user!.roles.includes('OPS_ADMIN') && !req.user!.roles.includes('SUPER_ADMIN')) {
+    return fail(req, res, 403, 'ACCESS_DENIED', 'Cross-customer stream access denied.');
+  }
+  res.writeHead(200, {
+    'content-type': 'text/event-stream',
+    'cache-control': 'no-cache',
+    connection: 'keep-alive',
+  });
+  const initialMapping = orderSyncStore.mappings.get(order.id) ?? null;
+  res.write(`event: snapshot\ndata: ${JSON.stringify({ orderState: order.orderState, paymentState: order.paymentState, mapping: initialMapping })}\n\n`);
+  const onUpdate = (evt: unknown) => {
+    res.write(`event: order.update\ndata: ${JSON.stringify(evt)}\n\n`);
+  };
+  orderSyncStore.events.on(`order:${order.id}`, onUpdate);
+  req.on('close', () => {
+    orderSyncStore.events.off(`order:${order.id}`, onUpdate);
+  });
 });
 
 customerRouter.post('/orders/:id/payment-attempts', requireAuth(), (req, res) => {

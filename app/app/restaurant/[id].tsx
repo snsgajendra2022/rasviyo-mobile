@@ -19,6 +19,7 @@ import { DietaryBadge, MiniCartBar, PrimaryButton, StatusBadge } from '../../src
 import { useApp } from '../../src/context/AppContext';
 import { formatINR, t } from '../../src/i18n';
 import { colors, radius } from '../../src/theme';
+import { safeGoBack } from '../../src/utils/navigation';
 
 interface MenuItemData {
   id: string;
@@ -166,7 +167,7 @@ export default function RestaurantDetail() {
       <SafeAreaView style={[s.safe, { padding: 20 }]}>
         <Text style={s.title}>{t(locale, 'restaurantNotFound')}</Text>
         <View style={{ marginTop: 16 }}>
-          <PrimaryButton label={t(locale, 'backToHome')} onPress={() => router.back()} />
+          <PrimaryButton label={t(locale, 'backToHome')} onPress={() => safeGoBack(router, '/home')} />
         </View>
       </SafeAreaView>
     );
@@ -180,7 +181,7 @@ export default function RestaurantDetail() {
       <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: 150 }}>
         <View style={s.hero}>
           <Image source={{ uri: outlet.image }} style={s.heroImg} />
-          <Pressable onPress={() => router.back()} style={s.backBtn} accessibilityLabel="Go back">
+          <Pressable onPress={() => safeGoBack(router, '/home')} style={s.backBtn} accessibilityLabel="Go back">
             <Ionicons name="arrow-back" size={22} color={colors.ink} />
           </Pressable>
           <Pressable onPress={() => toggleFavorite(outlet.id)} style={s.favBtn} accessibilityLabel="Favorite">

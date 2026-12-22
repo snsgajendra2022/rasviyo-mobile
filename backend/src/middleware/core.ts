@@ -69,14 +69,53 @@ export function withEffectiveRoles(user: User): User {
 // and can never impersonate a SUPER_ADMIN.
 const DEMO_HEADER_ENABLED = process.env.NODE_ENV !== 'production';
 
+const SESSION_SIGNING_KEY = process.env.RASVIYO_SESSION_SECRET || process.env.RASVIYO_MASTER_ENCRYPTION_KEY || 'rasviyo-dev-session-hmac-key-2026';
+
+export function signNonAdminSessionToken(userId: string, expiresAtMs: number): string {
+  const payload = Buffer.from(JSON.stringify({ u: userId, e: expiresAtMs, n: crypto.randomBytes(8).toString('hex') })).toString('base64url');
+  const sig = crypto.createHmac('sha256', SESSION_SIGNING_KEY).update(payload).digest('base64url');
+  return `tok_v2.${payload}.${sig}`;
+}
+
+export function verifySignedNonAdminToken(token: string): { userId: string; expiresAtMs: number } | null {
+  if (!token.startsWith('tok_v2.')) return null;
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  const [, payload, sig] = parts;
+  const expected = crypto.createHmac('sha256', SESSION_SIGNING_KEY).update(payload).digest('base64url');
+  try {
+    const a = Buffer.from(sig);
+    const b = Buffer.from(expected);
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+    const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as { u?: string; e?: number };
+    if (!parsed.u || !parsed.e || parsed.e <= Date.now()) return null;
+    return { userId: parsed.u, expiresAtMs: parsed.e };
+  } catch {
+    return null;
+  }
+}
+
+export const revokedSessionTokens = new Set<string>();
+
 export function attachOptionalAuth(req: Request, _res: Response, next: NextFunction) {
   const authHeader = req.header('authorization');
   if (authHeader?.startsWith('Bearer ')) {
     const token = authHeader.slice(7).trim();
-    const session = db.sessions.get(token);
-    if (session && !session.revokedAt && new Date(session.expiresAt).getTime() > Date.now()) {
-      const user = db.users.get(session.userId);
-      if (user) req.user = withEffectiveRoles(user);
+    if (!revokedSessionTokens.has(token)) {
+      const session = db.sessions.get(token);
+      if (session && !session.revokedAt && new Date(session.expiresAt).getTime() > Date.now()) {
+        const user = db.users.get(session.userId);
+        if (user) req.user = withEffectiveRoles(user);
+      } else if (!session) {
+        // Recover valid non-SUPER_ADMIN signed session seamlessly across dev server restarts
+        const verified = verifySignedNonAdminToken(token);
+        if (verified) {
+          const user = db.users.get(verified.userId);
+          if (user && !user.roles.includes('SUPER_ADMIN')) {
+            req.user = withEffectiveRoles(user);
+          }
+        }
+      }
     }
   }
   if (!req.user && DEMO_HEADER_ENABLED) {

@@ -8,13 +8,14 @@ import { PrimaryButton, StatusBadge } from '../src/components/Ui';
 import { useApp } from '../src/context/AppContext';
 import { formatINR, t } from '../src/i18n';
 import { colors, radius } from '../src/theme';
+import { safeGoBack } from '../src/utils/navigation';
 
 /**
  * A04–A55: Rasviyo Operations, Finance Ledger & Integration Hub Command Center
  */
 export default function OpsConsoleScreen() {
   const router = useRouter();
-  const { locale } = useApp();
+  const { locale, logout } = useApp();
   const [dashboard, setDashboard] = useState<any>(null);
   const [connections, setConnections] = useState<any[]>([]);
   const [conflicts, setConflicts] = useState<any[]>([]);
@@ -72,13 +73,23 @@ export default function OpsConsoleScreen() {
   return (
     <SafeAreaView style={s.safe}>
       <View style={s.head}>
-        <Pressable onPress={() => router.back()} style={s.back}>
+        <Pressable onPress={() => safeGoBack(router, '/home')} style={s.back} accessibilityLabel="Go back">
           <Ionicons name="arrow-back" size={24} color={colors.ink} />
         </Pressable>
-        <View>
+        <View style={{ flex: 1 }}>
           <Text style={s.title}>{t(locale, 'opsTitle')}</Text>
           <Text style={s.sub}>{t(locale, 'opsSubtitle')}</Text>
         </View>
+        <Pressable
+          onPress={async () => {
+            await logout();
+            router.replace('/login');
+          }}
+          style={{ paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, backgroundColor: '#FEE2E2' }}
+          accessibilityLabel="Log out"
+        >
+          <Ionicons name="log-out-outline" size={18} color="#B91C1C" />
+        </Pressable>
       </View>
 
       <ScrollView

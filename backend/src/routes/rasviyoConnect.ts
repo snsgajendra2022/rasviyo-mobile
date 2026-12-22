@@ -46,6 +46,14 @@ import {
   suggestFieldMappings,
   validateCatalogResponseStructure,
 } from '../domain/rasviyoConnectAi.js';
+import {
+  createUniversalOrderConnector,
+  getOrderSyncOverview,
+  getOrderSyncTimeline,
+  orderSyncStore,
+  processInboundOrderWebhook,
+  retryOrderSyncJob,
+} from '../domain/orderSyncEngine.js';
 import { fail, ok, requireAuth } from '../middleware/core.js';
 import { platformDb } from '../store/platformDb.js';
 import { issueKhanaKhajanaPairingCode } from './khanaKhajanaConnect.js';
@@ -584,6 +592,34 @@ rasviyoConnectRouter.post('/admin/connect/ai/validate-response', requireAuth([..
 });
 
 // ==================== 3. REAL-TIME SIGNED WEBHOOK RECEIVER ====================
+
+/** Inbound HMAC-SHA256 verified bidirectional order-status & payment/refund webhook (MUST be mounted before /:websiteId) */
+rasviyoConnectRouter.post('/connect/webhooks/order-status', (req, res) => {
+  const bodyObj = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+  const websiteId = String(req.headers['x-rasviyo-website-id'] ?? req.query.websiteId ?? bodyObj.websiteId ?? '');
+  const tenantId =
+    typeof req.headers['x-rasviyo-tenant-id'] === 'string'
+      ? req.headers['x-rasviyo-tenant-id']
+      : typeof bodyObj.tenantId === 'string'
+        ? bodyObj.tenantId
+        : undefined;
+  if (!websiteId) return fail(req, res, 400, 'WEBSITE_ID_REQUIRED', 'Provide X-Rasviyo-Website-Id header, websiteId query param, or payload websiteId.');
+  const rawBody = typeof req.body === 'string' ? req.body : JSON.stringify(req.body ?? {});
+  const result = processInboundOrderWebhook({
+    websiteId,
+    tenantId,
+    rawBody,
+    headers: {
+      'x-rasviyo-timestamp': typeof req.headers['x-rasviyo-timestamp'] === 'string' ? req.headers['x-rasviyo-timestamp'] : undefined,
+      'x-rasviyo-signature': typeof req.headers['x-rasviyo-signature'] === 'string' ? req.headers['x-rasviyo-signature'] : undefined,
+      'x-rasviyo-event-id': typeof req.headers['x-rasviyo-event-id'] === 'string' ? req.headers['x-rasviyo-event-id'] : undefined,
+    },
+  });
+  if (!result.accepted) {
+    return fail(req, res, result.httpStatus, 'WEBHOOK_REJECTED', result.reason ?? 'Webhook verification failed.');
+  }
+  return ok(req, res, result);
+});
 
 rasviyoConnectRouter.post('/connect/webhooks/:websiteId', (req, res) => {
   try {
@@ -1352,4 +1388,90 @@ rasviyoConnectRouter.post('/admin/connect/autonomous/self-heal', requireAuth([..
     details: parsed.data.details,
   });
   return ok(req, res, ev, 201);
+});
+
+// ==================== UNIVERSAL TWO-WAY ORDER SYNCHRONIZATION ====================
+
+rasviyoConnectRouter.get('/admin/connect/order-sync/overview', requireAuth([...ADMIN_ROLES]), (req, res) => {
+  const tenantId = typeof req.query.tenantId === 'string' ? req.query.tenantId : undefined;
+  return ok(req, res, getOrderSyncOverview(tenantId));
+});
+
+rasviyoConnectRouter.get('/admin/connect/order-sync/orders/:orderId/timeline', requireAuth([...ADMIN_ROLES]), (req, res) => {
+  return ok(req, res, getOrderSyncTimeline(String(req.params.orderId)));
+});
+
+rasviyoConnectRouter.get('/admin/connect/order-sync/stream', requireAuth([...ADMIN_ROLES]), (req, res) => {
+  res.writeHead(200, {
+    'content-type': 'text/event-stream',
+    'cache-control': 'no-cache',
+    connection: 'keep-alive',
+  });
+  res.write(`event: snapshot\ndata: ${JSON.stringify(getOrderSyncOverview().kpis)}\n\n`);
+  const onUpdate = (evt: unknown) => {
+    res.write(`event: order.update\ndata: ${JSON.stringify(evt)}\n\n`);
+  };
+  orderSyncStore.events.on('order.update', onUpdate);
+  req.on('close', () => {
+    orderSyncStore.events.off('order.update', onUpdate);
+  });
+});
+
+rasviyoConnectRouter.post('/admin/connect/order-sync/websites/:websiteId/settings', requireAuth([...ADMIN_ROLES]), (req, res) => {
+  const website = connectStore.websites.get(String(req.params.websiteId));
+  if (!website) return fail(req, res, 404, 'WEBSITE_NOT_FOUND', `Website '${req.params.websiteId}' not found.`);
+  const parsed = z
+    .object({
+      orderSyncEnabled: z.boolean().optional(),
+      bidirectionalStatusEnabled: z.boolean().optional(),
+      webhookUrl: z.string().url().nullable().optional(),
+      retryMaxAttempts: z.number().int().min(1).max(15).optional(),
+      retryBaseBackoffMs: z.number().int().min(100).max(60000).optional(),
+      requestTimeoutMs: z.number().int().min(1000).max(30000).optional(),
+    })
+    .safeParse(req.body ?? {});
+  if (!parsed.success) return fail(req, res, 400, 'INVALID_SETTINGS', parsed.error.issues[0]?.message ?? 'Invalid order sync settings.');
+  const settings = orderSyncStore.getOrCreateSettings(website);
+  if (parsed.data.orderSyncEnabled !== undefined) {
+    if (parsed.data.orderSyncEnabled && !website.orderingSupported) {
+      return fail(req, res, 422, 'ORDERING_NOT_CAPABLE', 'Cannot enable remote order sync on a read-only / catalog-only website.');
+    }
+    settings.orderSyncEnabled = parsed.data.orderSyncEnabled;
+  }
+  if (parsed.data.bidirectionalStatusEnabled !== undefined) settings.bidirectionalStatusEnabled = parsed.data.bidirectionalStatusEnabled;
+  if (parsed.data.webhookUrl !== undefined) settings.webhookUrl = parsed.data.webhookUrl;
+  if (parsed.data.retryMaxAttempts !== undefined) settings.retryMaxAttempts = parsed.data.retryMaxAttempts;
+  if (parsed.data.retryBaseBackoffMs !== undefined) settings.retryBaseBackoffMs = parsed.data.retryBaseBackoffMs;
+  if (parsed.data.requestTimeoutMs !== undefined) settings.requestTimeoutMs = parsed.data.requestTimeoutMs;
+  settings.updatedAt = new Date().toISOString();
+  return ok(req, res, settings);
+});
+
+rasviyoConnectRouter.post('/admin/connect/order-sync/websites/:websiteId/test', requireAuth([...ADMIN_ROLES]), async (req, res) => {
+  const website = connectStore.websites.get(String(req.params.websiteId));
+  if (!website) return fail(req, res, 404, 'WEBSITE_NOT_FOUND', `Website '${req.params.websiteId}' not found.`);
+  const connector = createUniversalOrderConnector(website);
+  const [validation, capabilities, health] = await Promise.all([
+    connector.validateConnection(),
+    connector.discoverCapabilities(),
+    connector.healthCheck(),
+  ]);
+  return ok(req, res, { websiteId: website.id, validation, capabilities, health });
+});
+
+rasviyoConnectRouter.post('/admin/connect/order-sync/websites/:websiteId/reconcile', requireAuth([...ADMIN_ROLES]), async (req, res) => {
+  const website = connectStore.websites.get(String(req.params.websiteId));
+  if (!website) return fail(req, res, 404, 'WEBSITE_NOT_FOUND', `Website '${req.params.websiteId}' not found.`);
+  const connector = createUniversalOrderConnector(website);
+  const report = await connector.reconcileOrders(website.tenantId);
+  return ok(req, res, { websiteId: website.id, ...report });
+});
+
+rasviyoConnectRouter.post('/admin/connect/order-sync/jobs/:jobId/retry', requireAuth([...ADMIN_ROLES]), async (req, res) => {
+  try {
+    const result = await retryOrderSyncJob(String(req.params.jobId));
+    return ok(req, res, result);
+  } catch (err) {
+    return handleConnectError(req, res, err);
+  }
 });

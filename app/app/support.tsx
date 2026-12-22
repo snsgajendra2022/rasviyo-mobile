@@ -8,6 +8,7 @@ import { PrimaryButton, StatusBadge } from '../src/components/Ui';
 import { useApp } from '../src/context/AppContext';
 import { formatSupportCategory, t } from '../src/i18n';
 import { colors, radius } from '../src/theme';
+import { safeGoBack } from '../src/utils/navigation';
 
 const CATEGORIES = ['Missing/wrong item', 'Late delivery', 'Payment / refund', 'Table booking issue', 'Safety'];
 
@@ -56,7 +57,7 @@ export default function SupportScreen() {
   return (
     <SafeAreaView style={s.safe}>
       <View style={s.head}>
-        <Pressable onPress={() => router.back()} style={s.back}>
+        <Pressable onPress={() => safeGoBack(router, '/home')} style={s.back}>
           <Ionicons name="arrow-back" size={24} color={colors.ink} />
         </Pressable>
         <Text style={s.title}>{t(locale, 'helpAndSupport')}</Text>

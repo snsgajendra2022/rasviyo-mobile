@@ -12,6 +12,41 @@ import {
 } from '../domain/enterpriseConnectEngine.js';
 import { fail, ok, recordAudit, requireAuth } from '../middleware/core.js';
 import { db } from '../store/db.js';
+import {
+  applyNormalizedOrderUpdate,
+  orderSyncStore,
+  type NormalizedOrderStatus,
+  type NormalizedPaymentStatus,
+} from '../domain/orderSyncEngine.js';
+
+function syncPartnerTransitionToOrderSync(
+  order: { id: string; outletId: string; externalOrderId: string | null },
+  nextStatus: NormalizedOrderStatus,
+  opts?: {
+    prepTimeMinutes?: number;
+    reason?: string;
+    paymentStatus?: NormalizedPaymentStatus;
+    refundStatus?: Parameters<typeof applyNormalizedOrderUpdate>[0]['refundStatus'];
+  },
+): void {
+  const existing = orderSyncStore.mappings.get(order.id);
+  const websiteId = existing?.websiteId ?? order.outletId;
+  const tenantId = existing?.tenantId ?? websiteId;
+  applyNormalizedOrderUpdate({
+    rasviyoOrderId: order.id,
+    websiteId,
+    tenantId,
+    eventId: `pos_${order.id}_${nextStatus}_${Date.now()}`,
+    origin: 'PARTNER_POS',
+    eventVersion: (existing?.lastEventVersion ?? 0) + 1,
+    nextStatus,
+    prepTimeMinutes: opts?.prepTimeMinutes,
+    reason: opts?.reason,
+    paymentStatus: opts?.paymentStatus,
+    refundStatus: opts?.refundStatus,
+    note: `Partner POS transitioned order to ${nextStatus}`,
+  });
+}
 
 export const partnerRouter = Router();
 
@@ -43,13 +78,29 @@ partnerRouter.post('/partner/outlets/:outletId/availability', requireAuth([...PA
 
 partnerRouter.get('/partner/orders', requireAuth([...PARTNER_ROLES]), (req, res) => {
   const filterOutletId = typeof req.query.outletId === 'string' && req.query.outletId !== 'ALL' ? req.query.outletId : null;
+  const filterSource = typeof req.query.source === 'string' && req.query.source !== 'ALL' ? req.query.source.toUpperCase() : null;
   const list = Array.from(db.orders.values())
     .filter((o) => hasOutletScope(req.user!, o.outletId) && (!filterOutletId || o.outletId === filterOutletId))
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-    .map((o) => ({
-      ...o,
-      outletName: db.outlets.get(o.outletId)?.name ?? o.outletId,
-    }));
+    .map((o) => {
+      const mapping = orderSyncStore.mappings.get(o.id);
+      const customer = db.users.get(o.customerId);
+      const orderSource = mapping?.orderSource ?? 'RASVIYO_WEB';
+      const lastReject = [...o.events].reverse().find((e) => e.newState === 'REJECTED' || e.newState === 'CANCELLED');
+      return {
+        ...o,
+        outletName: db.outlets.get(o.outletId)?.name ?? o.outletId,
+        orderSource,
+        syncStatus: mapping?.syncStatus ?? o.connectorSyncState,
+        externalOrderId: mapping?.externalOrderId ?? o.externalOrderId,
+        prepTimeMinutes: mapping?.prepTimeMinutes ?? o.eta?.minMinutes ?? 20,
+        customerName: customer?.name ?? 'Rasviyo Customer',
+        customerPhone: customer?.phoneE164 ?? '',
+        specialInstructions: o.deliveryNotes ?? o.addressSnapshot?.instructions ?? '',
+        cancellationReason: lastReject ? `${lastReject.type}` : null,
+      };
+    })
+    .filter((o) => !filterSource || o.orderSource === filterSource);
   return ok(req, res, list);
 });
 
@@ -93,13 +144,14 @@ partnerRouter.post('/partner/orders/:id/accept', requireAuth([...PARTNER_ROLES])
       payoutMinor: 4500,
       riderId: null,
       state: 'OPEN',
-      expiresAt: new Date(Date.now() + 10 * 60_000).toISOString(),
+      expiresAt: new Date(Date.now() + 60 * 60_000).toISOString(),
       createdAt: new Date().toISOString(),
     });
   }
   if (order.externalOrderId) {
     emitKhanaKhajanaOrderStatusWebhook(order.id, 'ACCEPTED').catch(() => undefined);
   }
+  syncPartnerTransitionToOrderSync(order, 'ACCEPTED', { prepTimeMinutes: prepMin });
   return ok(req, res, order);
 });
 
@@ -112,6 +164,15 @@ partnerRouter.post('/partner/orders/:id/reject', requireAuth([...PARTNER_ROLES])
   const tr = transitionOrder(order, 'REJECTED', req.user!.id, req.user!.roles[0], 'order.rejected', reason);
   if (!tr.ok) return fail(req, res, 409, 'ORDER_STATE_CONFLICT', tr.error);
 
+  order.deliveryState = 'DELIVERY_FAILED';
+  for (const r of db.riders.values()) {
+    if (r.activeOrderId === order.id) r.activeOrderId = null;
+  }
+  for (const off of db.deliveryOffers.values()) {
+    if (off.orderId === order.id && off.state === 'OPEN') off.state = 'EXPIRED';
+  }
+
+  let didRefund = false;
   if (order.capturedMinor > order.refundedMinor) {
     const amount = order.capturedMinor - order.refundedMinor;
     const refundId = `ref_${crypto.randomBytes(4).toString('hex')}`;
@@ -129,7 +190,13 @@ partnerRouter.post('/partner/orders/:id/reject', requireAuth([...PARTNER_ROLES])
     order.refundedMinor += amount;
     order.paymentState = 'FULLY_REFUNDED';
     postRefundJournal(order, refundId, amount);
+    didRefund = true;
   }
+  syncPartnerTransitionToOrderSync(order, 'REJECTED', {
+    reason,
+    paymentStatus: didRefund ? 'REFUNDED' : undefined,
+    refundStatus: didRefund ? 'REFUNDED' : undefined,
+  });
   return ok(req, res, order);
 });
 
@@ -143,6 +210,7 @@ partnerRouter.post('/partner/orders/:id/start-preparation', requireAuth([...PART
   if (order.externalOrderId) {
     emitKhanaKhajanaOrderStatusWebhook(order.id, 'PREPARING').catch(() => undefined);
   }
+  syncPartnerTransitionToOrderSync(order, 'PREPARING');
   return ok(req, res, order);
 });
 
@@ -156,6 +224,7 @@ partnerRouter.post('/partner/orders/:id/ready', requireAuth([...PARTNER_ROLES]),
   if (order.externalOrderId) {
     emitKhanaKhajanaOrderStatusWebhook(order.id, 'READY_FOR_PICKUP').catch(() => undefined);
   }
+  syncPartnerTransitionToOrderSync(order, 'READY');
   return ok(req, res, order);
 });
 
@@ -169,6 +238,7 @@ partnerRouter.post('/partner/orders/:id/dispatch', requireAuth([...PARTNER_ROLES
   if (order.externalOrderId) {
     emitKhanaKhajanaOrderStatusWebhook(order.id, 'OUT_FOR_DELIVERY').catch(() => undefined);
   }
+  syncPartnerTransitionToOrderSync(order, 'OUT_FOR_DELIVERY');
   return ok(req, res, order);
 });
 
@@ -179,9 +249,17 @@ partnerRouter.post('/partner/orders/:id/deliver', requireAuth([...PARTNER_ROLES]
   }
   const tr = transitionOrder(order, 'DELIVERED', req.user!.id, req.user!.roles[0], 'order.delivered');
   if (!tr.ok) return fail(req, res, 409, 'ORDER_STATE_CONFLICT', tr.error);
+  order.deliveryState = 'DELIVERED';
+  for (const r of db.riders.values()) {
+    if (r.activeOrderId === order.id) r.activeOrderId = null;
+  }
+  for (const off of db.deliveryOffers.values()) {
+    if (off.orderId === order.id && off.state === 'OPEN') off.state = 'EXPIRED';
+  }
   if (order.externalOrderId) {
     emitKhanaKhajanaOrderStatusWebhook(order.id, 'DELIVERED').catch(() => undefined);
   }
+  syncPartnerTransitionToOrderSync(order, 'DELIVERED');
   return ok(req, res, order);
 });
 

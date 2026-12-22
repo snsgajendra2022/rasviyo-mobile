@@ -1,8 +1,9 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Alert,
+  Platform,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -17,13 +18,14 @@ import { PrimaryButton, StatusBadge } from '../src/components/Ui';
 import { useApp } from '../src/context/AppContext';
 import { formatINR, formatOrderStatus, t } from '../src/i18n';
 import { colors, radius } from '../src/theme';
+import { safeGoBack } from '../src/utils/navigation';
 
 /**
- * D06–D16: Rasviyo Rider App (Availability, Job Offers, Pickup & Delivery OTP Proof, Earnings)
+ * D06–D16: Rasviyo Rider App (Availability, Job Offers, Live GPS Tracking, Pickup & Delivery OTP Proof, Earnings)
  */
 export default function RiderAppScreen() {
   const router = useRouter();
-  const { locale } = useApp();
+  const { locale, logout } = useApp();
   const [rider, setRider] = useState<any>(null);
   const [offers, setOffers] = useState<any[]>([]);
   const [activeJob, setActiveJob] = useState<any>(null);
@@ -31,6 +33,9 @@ export default function RiderAppScreen() {
   const [deliveryOtp, setDeliveryOtp] = useState('');
   const [loading, setLoading] = useState(false);
   const [banner, setBanner] = useState<{ type: 'error' | 'success'; text: string } | null>(null);
+  const [trackingEnabled, setTrackingEnabled] = useState(true);
+  const [gpsStatus, setGpsStatus] = useState<{ lat: number; lng: number; updatedAt: string; source: string } | null>(null);
+  const lastCoordsRef = useRef<{ lat: number; lng: number }>({ lat: 26.214, lng: 78.181 });
 
   const load = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
@@ -42,15 +47,61 @@ export default function RiderAppScreen() {
       ]);
       setRider(me);
       setOffers(off);
-      setActiveJob(job);
-      if (job?.pickupCode) setPickupCode((prev) => prev || job.pickupCode);
-      if (job?.deliveryOtp) setDeliveryOtp((prev) => prev || job.deliveryOtp);
+      const terminalStates = new Set(['DELIVERED', 'CANCELLED', 'REJECTED', 'EXPIRED', 'DELIVERY_FAILED']);
+      const liveJob = job && !terminalStates.has(job.orderState) ? job : null;
+      setActiveJob(liveJob);
+      if (me?.lastLocation?.lat && me?.lastLocation?.lng) {
+        lastCoordsRef.current = { lat: me.lastLocation.lat, lng: me.lastLocation.lng };
+        setGpsStatus((prev) => prev ?? { ...me.lastLocation, source: 'Last Known' });
+      }
+      if (liveJob?.pickupCode) setPickupCode((prev) => prev || liveJob.pickupCode);
+      if (liveJob?.deliveryOtp) setDeliveryOtp((prev) => prev || liveJob.deliveryOtp);
     } catch (e: any) {
       if (!silent) Alert.alert(t(locale, 'riderError'), e.message);
     } finally {
       if (!silent) setLoading(false);
     }
   }, [locale]);
+
+  const sendLocationPing = useCallback(async (lat: number, lng: number, source: string) => {
+    try {
+      const res = await apiRequest<{ recordedAt: string }>('/rider/location/batch', {
+        method: 'POST',
+        asDemoUser: 'u_rider_1',
+        body: { lat: Number(lat.toFixed(6)), lng: Number(lng.toFixed(6)) },
+      });
+      lastCoordsRef.current = { lat, lng };
+      setGpsStatus({ lat, lng, updatedAt: res.recordedAt || new Date().toISOString(), source });
+    } catch {
+      // ignore if offline
+    }
+  }, []);
+
+  const broadcastCurrentLocation = useCallback(
+    (allowSimulatedStep = false) => {
+      const geo = typeof navigator !== 'undefined' ? (navigator as any).geolocation : null;
+      if (geo && typeof geo.getCurrentPosition === 'function') {
+        geo.getCurrentPosition(
+          (pos: any) => {
+            void sendLocationPing(pos.coords.latitude, pos.coords.longitude, 'Device GPS');
+          },
+          () => {
+            if (allowSimulatedStep) {
+              const nextLat = lastCoordsRef.current.lat + 0.0004;
+              const nextLng = lastCoordsRef.current.lng + 0.0003;
+              void sendLocationPing(nextLat, nextLng, 'Simulated Route');
+            }
+          },
+          { enableHighAccuracy: true, timeout: 5000, maximumAge: 3000 }
+        );
+      } else if (allowSimulatedStep) {
+        const nextLat = lastCoordsRef.current.lat + 0.0004;
+        const nextLng = lastCoordsRef.current.lng + 0.0003;
+        void sendLocationPing(nextLat, nextLng, 'Simulated Route');
+      }
+    },
+    [sendLocationPing]
+  );
 
   useEffect(() => {
     load();
@@ -59,6 +110,25 @@ export default function RiderAppScreen() {
     }, 6000);
     return () => clearInterval(timer);
   }, [load]);
+
+  // Live GPS location broadcasting every 5s while rider is online and tracking is enabled
+  useEffect(() => {
+    if (!rider?.online || !trackingEnabled) return;
+    broadcastCurrentLocation(false);
+    const gpsTimer = setInterval(() => {
+      broadcastCurrentLocation(Boolean(activeJob));
+    }, 5000);
+    return () => clearInterval(gpsTimer);
+  }, [rider?.online, trackingEnabled, activeJob, broadcastCurrentLocation]);
+
+  const handleLogout = async () => {
+    const confirmMsg = locale === 'hi' ? 'क्या आप वाकई लॉग आउट करना चाहते हैं?' : 'Log out of Rider Portal?';
+    if (Platform.OS === 'web') {
+      if (typeof window !== 'undefined' && !window.confirm(confirmMsg)) return;
+    }
+    await logout();
+    router.replace('/login');
+  };
 
   const toggleOnline = async () => {
     if (!rider) return;
@@ -136,7 +206,7 @@ export default function RiderAppScreen() {
   return (
     <SafeAreaView style={s.safe}>
       <View style={s.head}>
-        <Pressable onPress={() => router.back()} style={s.back}>
+        <Pressable onPress={() => safeGoBack(router, '/home')} style={s.back} accessibilityLabel="Go back">
           <Ionicons name="arrow-back" size={24} color={colors.ink} />
         </Pressable>
         <View style={{ flex: 1 }}>
@@ -153,6 +223,13 @@ export default function RiderAppScreen() {
             />
           </Pressable>
         )}
+        <Pressable
+          onPress={handleLogout}
+          style={{ paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, backgroundColor: '#FEE2E2' }}
+          accessibilityLabel="Log out"
+        >
+          <Ionicons name="log-out-outline" size={18} color="#B91C1C" />
+        </Pressable>
       </View>
 
       {banner && (
@@ -199,6 +276,38 @@ export default function RiderAppScreen() {
             <View style={s.kpiCard}>
               <Text style={s.kpiLabel}>{t(locale, 'trips')}</Text>
               <Text style={s.kpiVal}>{rider.completedDeliveries}</Text>
+            </View>
+          </View>
+        )}
+
+        {/* Live GPS Location Tracking Card */}
+        {rider && (
+          <View style={s.card}>
+            <View style={s.row}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                <Ionicons name="locate" size={18} color={trackingEnabled && rider.online ? '#16A34A' : colors.inkMuted} />
+                <Text style={s.cardTitle}>Live Location Tracking</Text>
+              </View>
+              <Pressable onPress={() => setTrackingEnabled((v) => !v)}>
+                <StatusBadge
+                  label={trackingEnabled && rider.online ? 'GPS LIVE' : 'PAUSED'}
+                  tone={trackingEnabled && rider.online ? 'success' : 'neutral'}
+                />
+              </Pressable>
+            </View>
+            <Text style={s.sub}>
+              {gpsStatus
+                ? `Coords: ${gpsStatus.lat.toFixed(5)}, ${gpsStatus.lng.toFixed(5)} · ${gpsStatus.source} · Updated ${new Date(gpsStatus.updatedAt).toLocaleTimeString()}`
+                : 'Waiting for GPS signal...'}
+            </Text>
+            <View style={{ marginTop: 10 }}>
+              <PrimaryButton
+                label="Broadcast Live Location Now"
+                onPress={() => {
+                  broadcastCurrentLocation(true);
+                  setBanner({ type: 'success', text: 'Live rider GPS coordinates updated and shared with customer.' });
+                }}
+              />
             </View>
           </View>
         )}

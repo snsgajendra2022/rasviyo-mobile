@@ -88,6 +88,7 @@ interface AppContextValue {
   setLocale: (loc: Locale) => void;
   user: UserProfile | null;
   setSession: (token: string | null, user: UserProfile | null) => void;
+  logout: () => Promise<void>;
   outlets: Outlet[];
   addresses: Address[];
   selectedAddress: Address | null;
@@ -116,7 +117,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
     return 'en';
   });
-  const [user, setUser] = useState<UserProfile | null>(null);
+  const [user, setUser] = useState<UserProfile | null>(() => {
+    try {
+      if (typeof globalThis !== 'undefined' && 'localStorage' in globalThis) {
+        const tok = (globalThis as any).localStorage?.getItem('rasviyo_auth_token');
+        const raw = (globalThis as any).localStorage?.getItem('rasviyo_auth_user');
+        if (tok && raw) return JSON.parse(raw) as UserProfile;
+      }
+    } catch {
+      // ignore
+    }
+    return null;
+  });
   const [outlets, setOutlets] = useState<Outlet[]>([]);
   const [addresses, setAddresses] = useState<Address[]>([]);
   const [selectedAddress, setSelectedAddress] = useState<Address | null>(null);
@@ -140,7 +152,28 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const setSession = useCallback((token: string | null, nextUser: UserProfile | null) => {
     setApiAuth(token, nextUser?.id ?? 'u_cust_1');
     setUser(nextUser);
+    try {
+      if (typeof globalThis !== 'undefined' && 'localStorage' in globalThis) {
+        if (token && nextUser) {
+          (globalThis as any).localStorage?.setItem('rasviyo_auth_user', JSON.stringify(nextUser));
+        } else {
+          (globalThis as any).localStorage?.removeItem('rasviyo_auth_user');
+        }
+      }
+    } catch {
+      // ignore
+    }
   }, []);
+
+  const logout = useCallback(async () => {
+    try {
+      await apiRequest('/auth/logout', { method: 'POST' });
+    } catch {
+      // still clear local session on explicit user logout
+    } finally {
+      setSession(null, null);
+    }
+  }, [setSession]);
 
   const refreshCart = useCallback(async () => {
     try {
@@ -176,11 +209,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         apiRequest<Cart>('/cart'),
         apiRequest<Outlet[]>('/me/favorites'),
       ]);
-      // Avoid a startup request made before login overwriting the newly logged-in user.
-      if (getApiAuthState().token === authTokenAtStart) {
-        // The API uses a demo customer for anonymous sandbox browsing. Do not show
-        // that fallback identity as if the customer had actually logged in.
-        setUser(authTokenAtStart ? meRes : null);
+      // Only update user profile when an explicit session token is active.
+      // Never silently log out an already logged-in user due to race conditions or transient reloads.
+      if (authTokenAtStart && getApiAuthState().token === authTokenAtStart && meRes?.id) {
+        setUser(meRes);
+        try {
+          if (typeof globalThis !== 'undefined' && 'localStorage' in globalThis) {
+            (globalThis as any).localStorage?.setItem('rasviyo_auth_user', JSON.stringify(meRes));
+          }
+        } catch {
+          // ignore
+        }
       }
       setOutlets(outletsRes);
       setAddresses(addrRes);
@@ -231,6 +270,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setLocale,
         user,
         setSession,
+        logout,
         outlets,
         addresses,
         selectedAddress,

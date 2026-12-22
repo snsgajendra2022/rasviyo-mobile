@@ -23,12 +23,44 @@ export class ApiError extends Error {
   }
 }
 
-let authToken: string | null = null;
-let demoUserId = 'u_cust_1';
+const TOKEN_STORAGE_KEY = 'rasviyo_auth_token';
+const USER_ID_STORAGE_KEY = 'rasviyo_auth_user_id';
+
+function readStorage(key: string): string | null {
+  try {
+    if (typeof globalThis !== 'undefined' && 'localStorage' in globalThis) {
+      return (globalThis as any).localStorage?.getItem(key) ?? null;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
+
+function writeStorage(key: string, value: string | null) {
+  try {
+    if (typeof globalThis !== 'undefined' && 'localStorage' in globalThis) {
+      if (value === null) (globalThis as any).localStorage?.removeItem(key);
+      else (globalThis as any).localStorage?.setItem(key, value);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+let authToken: string | null = readStorage(TOKEN_STORAGE_KEY);
+let demoUserId = readStorage(USER_ID_STORAGE_KEY) || 'u_cust_1';
 
 export function setApiAuth(token: string | null, userId?: string) {
   authToken = token;
-  if (userId) demoUserId = userId;
+  writeStorage(TOKEN_STORAGE_KEY, token);
+  if (token && userId) {
+    demoUserId = userId;
+    writeStorage(USER_ID_STORAGE_KEY, userId);
+  } else if (!token) {
+    demoUserId = 'u_cust_1';
+    writeStorage(USER_ID_STORAGE_KEY, null);
+  }
 }
 
 export function getApiAuthState() {

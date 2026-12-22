@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { hashPassword, verifyPassword } from '../db/mysql.js';
 import { isSmtpConfigured, sendOtpEmail } from '../domain/mailer.js';
 import { verifyTotp } from '../domain/mfa.js';
-import { effectiveRoles, fail, ok } from '../middleware/core.js';
+import { effectiveRoles, fail, ok, revokedSessionTokens, signNonAdminSessionToken } from '../middleware/core.js';
 import { db } from '../store/db.js';
 import type { User } from '../types.js';
 
@@ -20,15 +20,18 @@ function sanitizeUser(u: User) {
 }
 
 function issueSession(user: User) {
-  const token = `tok_${crypto.randomBytes(24).toString('hex')}`;
-  const refreshToken = `ref_${crypto.randomBytes(24).toString('hex')}`;
   // Privileged accounts get short-lived sessions (blueprint: privileged-time access).
-  const ttlMs = user.roles.includes('SUPER_ADMIN') ? 8 * 60 * 60_000 : 7 * 24 * 60 * 60_000;
+  const ttlMs = user.roles.includes('SUPER_ADMIN') ? 8 * 60 * 60_000 : 30 * 24 * 60 * 60_000;
+  const expiresAtMs = Date.now() + ttlMs;
+  const token = user.roles.includes('SUPER_ADMIN')
+    ? `tok_${crypto.randomBytes(24).toString('hex')}`
+    : signNonAdminSessionToken(user.id, expiresAtMs);
+  const refreshToken = `ref_${crypto.randomBytes(24).toString('hex')}`;
   db.sessions.set(token, {
     token,
     refreshToken,
     userId: user.id,
-    expiresAt: new Date(Date.now() + ttlMs).toISOString(),
+    expiresAt: new Date(expiresAtMs).toISOString(),
   });
   return { accessToken: token, refreshToken, user: sanitizeUser(user) };
 }
@@ -333,13 +336,14 @@ publicRouter.post('/auth/otp/verify', (req, res) => {
     db.users.set(user.id, user);
   }
 
-  const token = `tok_${crypto.randomBytes(16).toString('hex')}`;
+  const expiresAtMs = Date.now() + 30 * 24 * 60 * 60_000;
+  const token = signNonAdminSessionToken(user.id, expiresAtMs);
   const refreshToken = `ref_${crypto.randomBytes(16).toString('hex')}`;
   db.sessions.set(token, {
     token,
     refreshToken,
     userId: user.id,
-    expiresAt: new Date(Date.now() + 24 * 60 * 60_000).toISOString(),
+    expiresAt: new Date(expiresAtMs).toISOString(),
   });
   db.otpChallenges.delete(parsed.data.challengeId);
 
@@ -350,6 +354,7 @@ publicRouter.post('/auth/logout', (req, res) => {
   const authHeader = req.header('authorization');
   if (authHeader?.startsWith('Bearer ')) {
     const token = authHeader.slice(7).trim();
+    revokedSessionTokens.add(token);
     const session = db.sessions.get(token);
     if (session) session.revokedAt = new Date().toISOString();
   }

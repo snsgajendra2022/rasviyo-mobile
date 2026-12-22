@@ -8,6 +8,7 @@ import { PrimaryButton, StatusBadge } from '../src/components/Ui';
 import { useApp } from '../src/context/AppContext';
 import { formatAddressLabel, t } from '../src/i18n';
 import { colors, radius } from '../src/theme';
+import { safeGoBack } from '../src/utils/navigation';
 
 /**
  * C07–C12: Saved Addresses, Manual Entry & Zone Serviceability Check
@@ -50,7 +51,7 @@ export default function AddressesScreen() {
   return (
     <SafeAreaView style={s.safe}>
       <View style={s.head}>
-        <Pressable onPress={() => router.back()} style={s.back}>
+        <Pressable onPress={() => safeGoBack(router, '/home')} style={s.back}>
           <Ionicons name="arrow-back" size={24} color={colors.ink} />
         </Pressable>
         <Text style={s.title}>{t(locale, 'deliveryAddresses')}</Text>
@@ -65,7 +66,7 @@ export default function AddressesScreen() {
               style={[s.card, isSelected && s.cardSelected]}
               onPress={async () => {
                 await selectAddress(addr);
-                router.back();
+                safeGoBack(router, '/home');
               }}
             >
               <View style={s.row}>

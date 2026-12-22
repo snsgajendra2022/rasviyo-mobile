@@ -528,6 +528,73 @@ export const OPENAPI_SPEC = {
         responses: { '200': { description: 'Webhook processed' }, '401': { description: 'Invalid HMAC signature or replay window' } },
       },
     },
+    '/connect/webhooks/order-status': {
+      post: {
+        tags: ['Rasviyo Connect — Universal Two-Way Order Sync'],
+        summary: 'HMAC-SHA256 signed bidirectional order & payment status webhook receiver with 300s replay protection and duplicate event deduplication',
+        responses: {
+          '200': { description: 'Order status updated or idempotently deduplicated' },
+          '401': { description: 'Invalid signature or stale timestamp outside replay window' },
+          '403': { description: 'Cross-tenant webhook rejected' },
+        },
+      },
+    },
+    '/orders/{id}/stream': {
+      get: {
+        tags: ['Customer — Universal Marketplace Discovery & Ordering'],
+        summary: 'Real-time Server-Sent Events (SSE) stream for live customer order status updates',
+        security: [{ BearerAuth: [] }],
+        responses: { '200': { description: 'text/event-stream delivering initial order snapshot and real-time status/payment updates' } },
+      },
+    },
+    '/admin/connect/order-sync/overview': {
+      get: {
+        tags: ['Rasviyo Connect — Universal Two-Way Order Sync'],
+        summary: 'Order Sync KPIs, per-website controls, synchronized order mappings, transactional outbox, and dead-letter queue',
+        security: [{ BearerAuth: [] }],
+        responses: { '200': { description: 'Full Order Sync operational overview' } },
+      },
+    },
+    '/admin/connect/order-sync/orders/{orderId}/timeline': {
+      get: {
+        tags: ['Rasviyo Connect — Universal Two-Way Order Sync'],
+        summary: 'Detailed per-order synchronization timeline (status history, outbound attempts, webhooks, correlation & idempotency IDs)',
+        security: [{ BearerAuth: [] }],
+        responses: { '200': { description: 'Per-order synchronization timeline' } },
+      },
+    },
+    '/admin/connect/order-sync/websites/{websiteId}/settings': {
+      put: {
+        tags: ['Rasviyo Connect — Universal Two-Way Order Sync'],
+        summary: 'Configure order sync toggle, bidirectional status sync, webhook URL, retry policy, timeout, and backoff per connected website',
+        security: [{ BearerAuth: [] }],
+        responses: { '200': { description: 'Updated website order sync settings' } },
+      },
+    },
+    '/admin/connect/order-sync/websites/{websiteId}/test': {
+      post: {
+        tags: ['Rasviyo Connect — Universal Two-Way Order Sync'],
+        summary: 'Run live connection health check and capability discovery for a connected restaurant website',
+        security: [{ BearerAuth: [] }],
+        responses: { '200': { description: 'Live health and capability discovery result' } },
+      },
+    },
+    '/admin/connect/order-sync/websites/{websiteId}/reconcile': {
+      post: {
+        tags: ['Rasviyo Connect — Universal Two-Way Order Sync'],
+        summary: 'Reconcile active orders with the connected restaurant remote API to close status drift or ambiguous timeouts',
+        security: [{ BearerAuth: [] }],
+        responses: { '200': { description: 'Reconciliation summary' } },
+      },
+    },
+    '/admin/connect/order-sync/jobs/{jobId}/retry': {
+      post: {
+        tags: ['Rasviyo Connect — Universal Two-Way Order Sync'],
+        summary: 'Manually retry a failed or dead-lettered outbox synchronization job',
+        security: [{ BearerAuth: [] }],
+        responses: { '200': { description: 'Updated outbox job status' } },
+      },
+    },
   },
 };
 

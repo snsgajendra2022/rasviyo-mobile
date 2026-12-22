@@ -4,21 +4,37 @@ import { postCodCollectionJournal } from '../domain/ledger.js';
 import { transitionOrder } from '../domain/stateMachines.js';
 import { fail, ok, recordAudit, requireAuth } from '../middleware/core.js';
 import { db } from '../store/db.js';
+import { orderSyncStore } from '../domain/orderSyncEngine.js';
 
 export const riderRouter = Router();
 
 const RIDER_ROLES = ['RIDER', 'OPS_ADMIN'] as const;
 
+const TERMINAL_ORDER_STATES = new Set(['DELIVERED', 'CANCELLED', 'REJECTED', 'EXPIRED', 'DELIVERY_FAILED']);
+
 function getRider(userId: string) {
   return Array.from(db.riders.values()).find((r) => r.userId === userId) ?? db.riders.get('rider_1')!;
 }
 
+function cleanStaleActiveOrder(rider: ReturnType<typeof getRider>) {
+  if (!rider.activeOrderId) return null;
+  const active = db.orders.get(rider.activeOrderId);
+  if (!active || TERMINAL_ORDER_STATES.has(active.orderState)) {
+    rider.activeOrderId = null;
+    return null;
+  }
+  return active;
+}
+
 riderRouter.get('/rider/me', requireAuth([...RIDER_ROLES]), (req, res) => {
-  return ok(req, res, getRider(req.user!.id));
+  const rider = getRider(req.user!.id);
+  cleanStaleActiveOrder(rider);
+  return ok(req, res, rider);
 });
 
 riderRouter.post('/rider/availability', requireAuth([...RIDER_ROLES]), (req, res) => {
   const rider = getRider(req.user!.id);
+  cleanStaleActiveOrder(rider);
   const online = Boolean(req.body?.online);
   if (!online && rider.activeOrderId) {
     return fail(req, res, 422, 'ACTIVE_JOB_EXISTS', 'Complete or escalate your active delivery before going offline.');
@@ -30,11 +46,17 @@ riderRouter.post('/rider/availability', requireAuth([...RIDER_ROLES]), (req, res
 riderRouter.get('/rider/offers', requireAuth([...RIDER_ROLES]), (req, res) => {
   const now = Date.now();
   const list = Array.from(db.deliveryOffers.values()).filter((o) => {
-    if (o.state === 'OPEN' && new Date(o.expiresAt).getTime() <= now) {
+    if (o.state !== 'OPEN') return false;
+    const ord = db.orders.get(o.orderId);
+    if (!ord || TERMINAL_ORDER_STATES.has(ord.orderState) || ord.assignedRiderId) {
+      o.state = ord?.assignedRiderId ? 'ACCEPTED' : 'EXPIRED';
+      return false;
+    }
+    if (new Date(o.expiresAt).getTime() <= now) {
       o.state = 'EXPIRED';
       return false;
     }
-    return o.state === 'OPEN';
+    return true;
   });
   return ok(req, res, list);
 });
@@ -42,18 +64,27 @@ riderRouter.get('/rider/offers', requireAuth([...RIDER_ROLES]), (req, res) => {
 riderRouter.post('/rider/offers/:id/accept', requireAuth([...RIDER_ROLES]), (req, res) => {
   const rider = getRider(req.user!.id);
   if (!rider.online) return fail(req, res, 422, 'RIDER_OFFLINE', 'Go online before accepting delivery offers.');
-  if (rider.activeOrderId) {
-    const existingActive = db.orders.get(rider.activeOrderId);
-    const terminalStates = ['DELIVERED', 'CANCELLED', 'REJECTED', 'EXPIRED', 'DELIVERY_FAILED'];
-    if (!existingActive || terminalStates.includes(existingActive.orderState)) {
-      rider.activeOrderId = null;
-    } else {
-      return fail(req, res, 409, 'ACTIVE_JOB_EXISTS', 'You already have an active delivery. Complete it before accepting another offer.');
-    }
-  }
 
   const offer = db.deliveryOffers.get(String(req.params.id));
   if (!offer) return fail(req, res, 404, 'OFFER_NOT_FOUND', 'Offer not found.');
+
+  // Idempotent double-tap support if this rider already accepted this exact offer
+  if (offer.state === 'ACCEPTED' && offer.riderId === rider.id) {
+    const existingOrder = db.orders.get(offer.orderId);
+    if (existingOrder) return ok(req, res, { offer, order: existingOrder });
+  }
+
+  const existingActive = cleanStaleActiveOrder(rider);
+  if (existingActive && existingActive.id !== offer.orderId) {
+    return fail(
+      req,
+      res,
+      409,
+      'ACTIVE_JOB_EXISTS',
+      `You already have an active delivery (${existingActive.publicRef}). Complete it before accepting another offer.`
+    );
+  }
+
   if (new Date(offer.expiresAt).getTime() <= Date.now()) {
     offer.state = 'EXPIRED';
     return fail(req, res, 409, 'OFFER_EXPIRED', 'This delivery offer has expired.');
@@ -64,6 +95,10 @@ riderRouter.post('/rider/offers/:id/accept', requireAuth([...RIDER_ROLES]), (req
 
   const order = db.orders.get(offer.orderId);
   if (!order) return fail(req, res, 404, 'ORDER_NOT_FOUND', 'Order not found.');
+  if (TERMINAL_ORDER_STATES.has(order.orderState)) {
+    offer.state = 'EXPIRED';
+    return fail(req, res, 409, 'ORDER_ALREADY_CLOSED', `Order ${order.publicRef} is already ${order.orderState}.`);
+  }
 
   offer.state = 'ACCEPTED';
   offer.riderId = rider.id;
@@ -88,7 +123,7 @@ riderRouter.post('/rider/offers/:id/decline', requireAuth([...RIDER_ROLES]), (re
 
 riderRouter.get('/rider/jobs/active', requireAuth([...RIDER_ROLES]), (req, res) => {
   const rider = getRider(req.user!.id);
-  const order = rider.activeOrderId ? db.orders.get(rider.activeOrderId) ?? null : null;
+  const order = cleanStaleActiveOrder(rider);
   return ok(req, res, order);
 });
 
@@ -195,9 +230,17 @@ riderRouter.post('/rider/location/batch', requireAuth([...RIDER_ROLES]), (req, r
   if (!parsed.success) return fail(req, res, 400, 'INVALID_COORDS', 'Provide valid lat/lng.');
   const now = new Date().toISOString();
   rider.lastLocation = { lat: parsed.data.lat, lng: parsed.data.lng, updatedAt: now };
-  if (rider.activeOrderId) {
-    const order = db.orders.get(rider.activeOrderId);
-    if (order) order.riderLastLocation = { ...rider.lastLocation, stale: false };
+  const active = cleanStaleActiveOrder(rider);
+  if (active) {
+    active.riderLastLocation = { ...rider.lastLocation, stale: false };
+    active.updatedAt = now;
+    orderSyncStore.events.emit(`order:${active.id}`, {
+      type: 'rider.location',
+      rasviyoOrderId: active.id,
+      riderLastLocation: active.riderLastLocation,
+      deliveryState: active.deliveryState,
+      occurredAt: now,
+    });
   }
-  return ok(req, res, { recordedAt: now });
+  return ok(req, res, { recordedAt: now, location: rider.lastLocation, activeOrderId: active?.id ?? null });
 });

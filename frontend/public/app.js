@@ -913,7 +913,25 @@ async function renderOrders(root) {
 
 let posActiveSection = 'orders';
 let posSelectedOutlet = 'ALL';
+let posSelectedSource = 'ALL';
 let posPollTimer = null;
+
+function formatOrderSourceLabel(src) {
+  switch (src) {
+    case 'RASVIYO_MOBILE':
+      return 'Rasviyo Mobile App';
+    case 'RASVIYO_WEB':
+      return 'Rasviyo Web Portal';
+    case 'WEBSITE':
+      return 'Website Orders';
+    case 'POS':
+      return 'POS Orders';
+    case 'QR_MENU':
+      return 'QR Menu Orders';
+    default:
+      return src || 'Rasviyo Web Portal';
+  }
+}
 
 async function renderPartner(root) {
   if (posPollTimer) {
@@ -922,7 +940,10 @@ async function renderPartner(root) {
   }
   const [outlets, orders, connections] = await Promise.all([
     api('/partner/outlets', { user: 'u_partner_1' }),
-    api(`/partner/orders?outletId=${encodeURIComponent(posSelectedOutlet)}`, { user: 'u_partner_1' }),
+    api(
+      `/partner/orders?outletId=${encodeURIComponent(posSelectedOutlet)}&source=${encodeURIComponent(posSelectedSource)}`,
+      { user: 'u_partner_1' },
+    ),
     api('/partner/integrations/connections', { user: 'u_partner_1' }),
   ]);
 
@@ -1186,9 +1207,17 @@ async function renderPartner(root) {
         <p class="muted">Manage incoming orders across all local &amp; connected restaurants in real time.</p>
       </div>
       <div class="row" style="gap:8px;flex-wrap:wrap">
-        <select id="posOutletFilter" class="input" style="width:auto;min-width:180px">
+        <select id="posOutletFilter" class="input" style="width:auto;min-width:170px">
           <option value="ALL" ${posSelectedOutlet === 'ALL' ? 'selected' : ''}>All Restaurants (${outlets.length})</option>
           ${outlets.map((o) => `<option value="${o.id}" ${posSelectedOutlet === o.id ? 'selected' : ''}>${o.name}</option>`).join('')}
+        </select>
+        <select id="posSourceFilter" class="input" style="width:auto;min-width:170px" aria-label="Filter by Order Source">
+          <option value="ALL" ${posSelectedSource === 'ALL' ? 'selected' : ''}>All Orders</option>
+          <option value="WEBSITE" ${posSelectedSource === 'WEBSITE' ? 'selected' : ''}>Website Orders</option>
+          <option value="RASVIYO_MOBILE" ${posSelectedSource === 'RASVIYO_MOBILE' ? 'selected' : ''}>Rasviyo Mobile App</option>
+          <option value="RASVIYO_WEB" ${posSelectedSource === 'RASVIYO_WEB' ? 'selected' : ''}>Rasviyo Web Portal</option>
+          <option value="POS" ${posSelectedSource === 'POS' ? 'selected' : ''}>POS Orders</option>
+          <option value="QR_MENU" ${posSelectedSource === 'QR_MENU' ? 'selected' : ''}>QR Menu Orders</option>
         </select>
         <button class="btn secondary sm" id="posRefreshOrdersBtn">↻ Refresh</button>
         <button class="btn secondary sm" id="posOpenSwiggyBtn">Open Swiggy MCP (62 Tools) →</button>
@@ -1205,13 +1234,29 @@ async function renderPartner(root) {
     <div class="grid">
       ${
         orders.length === 0
-          ? '<div class="card card-pad"><p class="muted">No active kitchen orders right now. Place an order from Discover to see it appear live here.</p></div>'
+          ? '<div class="card card-pad"><p class="muted">No active kitchen orders right now for this filter. Place an order from Discover or the Mobile App to see it appear live here.</p></div>'
           : orders
               .map(
                 (o) => `
         <div class="card card-pad">
-          <div class="row"><strong>${o.publicRef} · ${formatINR(o.totalMinor)}</strong><span class="badge ${o.orderState === 'DELIVERED' ? 'success' : o.orderState === 'REJECTED' || o.orderState === 'CANCELLED' ? 'danger' : 'warning'}">${o.orderState}</span></div>
-          <p class="muted" style="margin:4px 0 0;font-size:12px"><strong>${o.outletName || o.outletId}</strong> · ${o.fulfillmentMode || 'DELIVERY'}</p>
+          <div class="row" style="justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap">
+            <strong>${o.publicRef} · ${formatINR(o.totalMinor)}</strong>
+            <div class="row" style="gap:6px">
+              <span class="badge info">${formatOrderSourceLabel(o.orderSource)}</span>
+              <span class="badge ${o.orderState === 'DELIVERED' ? 'success' : o.orderState === 'REJECTED' || o.orderState === 'CANCELLED_BY_CUSTOMER' || o.orderState === 'CANCELLED_BY_OPS' ? 'danger' : 'warning'}">${o.orderState}</span>
+            </div>
+          </div>
+          <p class="muted" style="margin:4px 0 0;font-size:12px">
+            <strong>${o.outletName || o.outletId}</strong> · ${o.fulfillmentMode || 'DELIVERY'} · Prep: ${o.prepTimeMinutes || 20} min · ${new Date(o.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+          </p>
+          <p class="muted" style="margin:3px 0 0;font-size:12px">
+            Customer: <strong>${o.customerName || 'Rasviyo Customer'}</strong>${o.customerPhone ? ` (${o.customerPhone})` : ''} · Payment: <strong>${o.paymentMethod}</strong> (${o.paymentState})
+          </p>
+          ${
+            o.externalOrderId
+              ? `<p class="muted" style="margin:3px 0 0;font-size:11.5px">Restaurant Order ID: <code>${o.externalOrderId}</code> · Sync: <strong>${o.syncStatus || o.connectorSyncState}</strong></p>`
+              : `<p class="muted" style="margin:3px 0 0;font-size:11.5px">Sync Status: <strong>${o.syncStatus || o.connectorSyncState}</strong></p>`
+          }
           ${
             o.fulfillmentMode !== 'PICKUP' && ['ACCEPTED', 'PREPARING', 'READY_FOR_PICKUP', 'PICKED_UP'].includes(o.orderState)
               ? o.assignedRiderName
@@ -1219,7 +1264,16 @@ async function renderPartner(root) {
                 : `<div style="margin-top:6px"><span class="badge warning">⏳ Waiting for Rider to accept...</span></div>`
               : ''
           }
-          <p class="muted" style="margin:6px 0">${o.lines.map((l) => `${l.quantity}× ${l.name}`).join(', ')}</p>
+          <p class="muted" style="margin:6px 0">${o.lines
+            .map(
+              (l) =>
+                `${l.quantity}× ${l.name}${l.variantLabel ? ` (${l.variantLabel})` : ''}${
+                  l.modifierLabels && l.modifierLabels.length ? ` [+ ${l.modifierLabels.join(', ')}]` : ''
+                }`,
+            )
+            .join(', ')}</p>
+          ${o.specialInstructions ? `<p style="margin:4px 0;font-size:12px;color:#b45309"><strong>Note:</strong> ${o.specialInstructions}</p>` : ''}
+          ${o.cancellationReason ? `<p style="margin:4px 0;font-size:12px;color:#b91c1c"><strong>Cancellation / Rejection:</strong> ${o.cancellationReason}</p>` : ''}
           <div class="row" style="margin-top:12px;gap:8px;flex-wrap:wrap">
             ${o.orderState === 'SUBMITTED' ? `<button class="btn sm act-ord" data-id="${o.id}" data-act="accept">Accept</button><button class="btn danger sm act-ord" data-id="${o.id}" data-act="reject">Reject</button>` : ''}
             ${o.orderState === 'ACCEPTED' ? `<button class="btn sm act-ord" data-id="${o.id}" data-act="start-preparation">Start Preparing</button>` : ''}
@@ -1237,6 +1291,13 @@ async function renderPartner(root) {
   if (outletFilter) {
     outletFilter.onchange = () => {
       posSelectedOutlet = outletFilter.value;
+      renderPartner(root);
+    };
+  }
+  const sourceFilter = main.querySelector('#posSourceFilter');
+  if (sourceFilter) {
+    sourceFilter.onchange = () => {
+      posSelectedSource = sourceFilter.value;
       renderPartner(root);
     };
   }

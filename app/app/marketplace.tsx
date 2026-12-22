@@ -20,6 +20,7 @@ import { BottomNav, PrimaryButton } from '../src/components/Ui';
 import { useApp } from '../src/context/AppContext';
 import { formatINR, t } from '../src/i18n';
 import { colors, radius } from '../src/theme';
+import { safeGoBack } from '../src/utils/navigation';
 
 interface GeoCity {
   id: string;
@@ -174,7 +175,7 @@ export default function UniversalMarketplaceScreen() {
         keyboardDismissMode="on-drag"
       >
         <View style={s.header}>
-          <Pressable onPress={() => router.back()} style={s.backBtn}>
+          <Pressable onPress={() => safeGoBack(router, '/home')} style={s.backBtn}>
             <Ionicons name="arrow-back" size={22} color={colors.ink} />
           </Pressable>
           <View style={{ flex: 1 }}>

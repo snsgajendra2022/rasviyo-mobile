@@ -1,7 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import React from 'react';
-import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Alert, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { apiRequest } from '../src/api';
 import { BottomNav } from '../src/components/Ui';
@@ -14,7 +14,7 @@ import { colors, radius } from '../src/theme';
  */
 export default function AccountScreen() {
   const router = useRouter();
-  const { user, locale, setLocale, setSession } = useApp();
+  const { user, locale, setLocale, logout } = useApp();
 
   const roles = user?.roles ?? [];
   const canSeePartner = roles.some((r) =>
@@ -24,22 +24,29 @@ export default function AccountScreen() {
   const canSeeOps = roles.some((r) => ['SUPER_ADMIN', 'OPS_ADMIN', 'DISPATCH', 'SUPPORT', 'FINANCE'].includes(r));
   const hasPortalAccess = canSeePartner || canSeeRider || canSeeOps;
 
+  const doLogout = async () => {
+    await logout();
+    router.replace('/login');
+  };
+
   const handleLogout = () => {
-    Alert.alert(
-      locale === 'hi' ? 'लॉग आउट' : 'Logout',
-      locale === 'hi' ? 'क्या आप वाकई लॉग आउट करना चाहते हैं?' : 'Are you sure you want to log out?',
-      [
-        { text: t(locale, 'cancel'), style: 'cancel' },
-        {
-          text: locale === 'hi' ? 'लॉग आउट' : 'Logout',
-          style: 'destructive',
-          onPress: () => {
-            setSession(null, null);
-            router.replace('/login');
-          },
+    const msg = locale === 'hi' ? 'क्या आप वाकई लॉग आउट करना चाहते हैं?' : 'Are you sure you want to log out?';
+    if (Platform.OS === 'web') {
+      if (typeof window === 'undefined' || window.confirm(msg)) {
+        void doLogout();
+      }
+      return;
+    }
+    Alert.alert(locale === 'hi' ? 'लॉग आउट' : 'Logout', msg, [
+      { text: t(locale, 'cancel'), style: 'cancel' },
+      {
+        text: locale === 'hi' ? 'लॉग आउट' : 'Logout',
+        style: 'destructive',
+        onPress: () => {
+          void doLogout();
         },
-      ]
-    );
+      },
+    ]);
   };
 
   const requestDeletion = () => {

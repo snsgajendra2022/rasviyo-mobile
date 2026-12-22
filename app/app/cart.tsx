@@ -8,6 +8,7 @@ import { DietaryBadge, PrimaryButton } from '../src/components/Ui';
 import { useApp } from '../src/context/AppContext';
 import { formatAddressLabel, formatINR, t } from '../src/i18n';
 import { colors, radius } from '../src/theme';
+import { safeGoBack } from '../src/utils/navigation';
 
 /**
  * C24–C25: Cart & Eligible Coupon Chooser
@@ -53,7 +54,7 @@ export default function CartScreen() {
     return (
       <SafeAreaView style={s.safe}>
         <View style={s.head}>
-          <Pressable onPress={() => router.back()} style={s.back}>
+          <Pressable onPress={() => safeGoBack(router, '/home')} style={s.back}>
             <Ionicons name="arrow-back" size={24} color={colors.ink} />
           </Pressable>
           <Text style={s.title}>{t(locale, 'yourCart')}</Text>
@@ -73,7 +74,7 @@ export default function CartScreen() {
   return (
     <SafeAreaView style={s.safe}>
       <View style={s.head}>
-        <Pressable onPress={() => router.back()} style={s.back}>
+        <Pressable onPress={() => safeGoBack(router, '/home')} style={s.back}>
           <Ionicons name="arrow-back" size={24} color={colors.ink} />
         </Pressable>
         <View>

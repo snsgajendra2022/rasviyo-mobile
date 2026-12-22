@@ -4,6 +4,8 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  Linking,
+  Platform,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -18,6 +20,7 @@ import { PrimaryButton, StatusBadge } from '../../src/components/Ui';
 import { useApp } from '../../src/context/AppContext';
 import { formatINR, formatOrderStatus, t } from '../../src/i18n';
 import { colors, radius } from '../../src/theme';
+import { safeGoBack } from '../../src/utils/navigation';
 
 const STEPS = ['SUBMITTED', 'ACCEPTED', 'PREPARING', 'READY_FOR_PICKUP', 'PICKED_UP', 'DELIVERED'];
 
@@ -35,20 +38,27 @@ export default function OrderDetailScreen() {
   const [comment, setComment] = useState('');
   const [reviewSubmitted, setReviewSubmitted] = useState(false);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    try {
-      const data = await apiRequest<any>(`/orders/${id}`);
-      setOrder(data);
-    } catch {
-      // ignore
-    } finally {
-      setLoading(false);
-    }
-  }, [id]);
+  const load = useCallback(
+    async (silent = false) => {
+      if (!silent) setLoading(true);
+      try {
+        const data = await apiRequest<any>(`/orders/${id}`);
+        setOrder(data);
+      } catch {
+        // ignore
+      } finally {
+        if (!silent) setLoading(false);
+      }
+    },
+    [id]
+  );
 
   useEffect(() => {
     load();
+    const timer = setInterval(() => {
+      load(true);
+    }, 5000);
+    return () => clearInterval(timer);
   }, [load]);
 
   const handleCancel = () => {
@@ -111,7 +121,7 @@ export default function OrderDetailScreen() {
   return (
     <SafeAreaView style={s.safe}>
       <View style={s.head}>
-        <Pressable onPress={() => router.back()} style={s.back}>
+        <Pressable onPress={() => safeGoBack(router, '/orders')} style={s.back} accessibilityLabel="Go back">
           <Ionicons name="arrow-back" size={24} color={colors.ink} />
         </Pressable>
         <View style={{ flex: 1 }}>
@@ -165,7 +175,33 @@ export default function OrderDetailScreen() {
               <View style={{ flex: 1 }}>
                 <Text style={s.riderName}>{t(locale, 'riderLabel', { name: order.assignedRiderName })}</Text>
                 <Text style={s.sub}>{t(locale, 'deliveryStateLabel', { state: order.deliveryState })}</Text>
+                {order.riderLastLocation && (
+                  <Text style={[s.sub, { marginTop: 4 }]}>
+                    📍 Live GPS: {Number(order.riderLastLocation.lat).toFixed(5)}, {Number(order.riderLastLocation.lng).toFixed(5)} · Updated{' '}
+                    {new Date(order.riderLastLocation.updatedAt).toLocaleTimeString()}
+                  </Text>
+                )}
               </View>
+              {order.riderLastLocation && (
+                <Pressable
+                  onPress={() => {
+                    const url = `https://www.google.com/maps?q=${order.riderLastLocation.lat},${order.riderLastLocation.lng}`;
+                    if (Platform.OS === 'web' && typeof window !== 'undefined') {
+                      window.open(url, '_blank', 'noopener,noreferrer');
+                    } else {
+                      void Linking.openURL(url);
+                    }
+                  }}
+                  style={{
+                    paddingHorizontal: 10,
+                    paddingVertical: 7,
+                    borderRadius: 8,
+                    backgroundColor: colors.primary,
+                  }}
+                >
+                  <Text style={{ color: '#fff', fontWeight: '700', fontSize: 12 }}>Live Map</Text>
+                </Pressable>
+              )}
             </View>
           )}
         </View>

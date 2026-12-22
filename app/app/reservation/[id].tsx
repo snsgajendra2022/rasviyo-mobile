@@ -8,6 +8,7 @@ import { PrimaryButton, StatusBadge } from '../../src/components/Ui';
 import { useApp } from '../../src/context/AppContext';
 import { formatINR, formatReservationStatus, t } from '../../src/i18n';
 import { colors, radius } from '../../src/theme';
+import { safeGoBack } from '../../src/utils/navigation';
 
 /**
  * C69–C70: Reservation Detail, Arrival Code & Cancellation
@@ -74,7 +75,7 @@ export default function ReservationDetailScreen() {
   return (
     <SafeAreaView style={s.safe}>
       <View style={s.head}>
-        <Pressable onPress={() => router.back()} style={s.back}>
+        <Pressable onPress={() => safeGoBack(router, '/home')} style={s.back}>
           <Ionicons name="arrow-back" size={24} color={colors.ink} />
         </Pressable>
         <Text style={s.title}>{t(locale, 'bookingHeading', { ref: resData.publicRef })}</Text>

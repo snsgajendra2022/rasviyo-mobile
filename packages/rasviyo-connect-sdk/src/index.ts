@@ -299,6 +299,9 @@ export interface ConnectProviderAdapter {
   createOrder: (req: ConnectOrderRequest) => Promise<ConnectOrderResponse>;
   getOrderStatus: (externalOrderId: string, tenantId?: string) => Promise<ConnectOrderStatusResponse>;
   cancelOrder: (externalOrderId: string, reason: string, tenantId?: string) => Promise<{ cancelled: boolean; status: string; reason: string }>;
+  updateOrder?: (externalOrderId: string, patch: { status?: string; prepTimeMinutes?: number; notes?: string }, tenantId?: string) => Promise<ConnectOrderStatusResponse>;
+  synchronizePayment?: (externalOrderId: string, payment: { paymentStatus: string; refundStatus?: string; paymentReference?: string; amountMinor?: number }, tenantId?: string) => Promise<{ synchronized: boolean; paymentStatus: string; refundStatus?: string }>;
+  findOrderByIdempotencyKey?: (idempotencyKey: string, tenantId?: string) => Promise<ConnectOrderResponse | null>;
   onPosOrder?: (order: ConnectOrderRequest, response: ConnectOrderResponse) => Promise<void> | void;
   onKitchenTvOrder?: (order: ConnectOrderRequest, response: ConnectOrderResponse) => Promise<void> | void;
 }
@@ -619,9 +622,20 @@ export function createRasviyoConnectHandler(adapter: ConnectProviderAdapter, bas
       return { status: 200, body: quote };
     }
 
+    if (input.method === 'GET' && sub === '/orders') {
+      const parsedUrl = new URL(input.url, 'http://localhost');
+      const idemKey = parsedUrl.searchParams.get('idempotencyKey') ?? '';
+      if (!idemKey) {
+        return { status: 400, body: { error: 'IDEMPOTENCY_KEY_REQUIRED', message: 'Provide idempotencyKey query parameter.' } };
+      }
+      const cached = seenOrders.get(idemKey) ?? (adapter.findOrderByIdempotencyKey ? await adapter.findOrderByIdempotencyKey(idemKey, tenantId) : null);
+      if (!cached) return { status: 404, body: { error: 'ORDER_NOT_FOUND', message: `No order found for idempotencyKey ${idemKey}` } };
+      return { status: 200, body: { ...cached, reconciled: true } };
+    }
+
     if (input.method === 'POST' && sub === '/orders') {
       const payload = JSON.parse(input.rawBody || '{}') as ConnectOrderRequest;
-      const idemKey = String(input.headers['x-rasviyo-idempotency-key'] ?? payload.idempotencyKey ?? '');
+      const idemKey = String(input.headers['x-rasviyo-idempotency-key'] ?? input.headers['idempotency-key'] ?? payload.idempotencyKey ?? '');
       if (idemKey && seenOrders.has(idemKey)) {
         return { status: 200, body: { ...seenOrders.get(idemKey)!, duplicate: true } };
       }
@@ -632,6 +646,16 @@ export function createRasviyoConnectHandler(adapter: ConnectProviderAdapter, bas
       return { status: 201, body: created };
     }
 
+    const paymentMatch = sub.match(/^\/orders\/([^/]+)\/payment$/);
+    if (input.method === 'POST' && paymentMatch) {
+      const payload = JSON.parse(input.rawBody || '{}') as { paymentStatus: string; refundStatus?: string; paymentReference?: string; amountMinor?: number };
+      if (!adapter.synchronizePayment) {
+        return { status: 200, body: { synchronized: true, paymentStatus: payload.paymentStatus, refundStatus: payload.refundStatus ?? 'NONE' } };
+      }
+      const res = await adapter.synchronizePayment(decodeURIComponent(paymentMatch[1]), payload, tenantId);
+      return { status: 200, body: res };
+    }
+
     const cancelMatch = sub.match(/^\/orders\/([^/]+)\/cancel$/);
     if (input.method === 'POST' && cancelMatch) {
       const payload = JSON.parse(input.rawBody || '{}') as { reason?: string };
@@ -640,6 +664,17 @@ export function createRasviyoConnectHandler(adapter: ConnectProviderAdapter, bas
     }
 
     const statusMatch = sub.match(/^\/orders\/([^/]+)$/);
+    if (input.method === 'PATCH' && statusMatch) {
+      const payload = JSON.parse(input.rawBody || '{}') as { status?: string; prepTimeMinutes?: number; notes?: string };
+      const extId = decodeURIComponent(statusMatch[1]);
+      if (!adapter.updateOrder) {
+        const current = await adapter.getOrderStatus(extId, tenantId);
+        return { status: 200, body: current };
+      }
+      const res = await adapter.updateOrder(extId, payload, tenantId);
+      return { status: 200, body: res };
+    }
+
     if (input.method === 'GET' && statusMatch) {
       const res = await adapter.getOrderStatus(decodeURIComponent(statusMatch[1]), tenantId);
       return { status: 200, body: res };
@@ -703,5 +738,43 @@ export function createRasviyoConnectHandler(adapter: ConnectProviderAdapter, bas
       webhookCallbackUrl: activeWebhookCallbackUrl,
     }),
     getActiveWebhookSecret: () => activeWebhookSecret,
+  };
+}
+
+export interface SignedOrderStatusWebhookPayload {
+  eventId: string;
+  eventType: 'order.status.updated' | 'order.payment.updated' | 'order.cancelled' | 'order.refund.updated';
+  origin: 'RESTAURANT_REMOTE';
+  eventVersion: number;
+  rasviyoOrderId?: string;
+  externalOrderId: string;
+  status?: string;
+  paymentStatus?: string;
+  refundStatus?: string;
+  prepTimeMinutes?: number;
+  reason?: string;
+  occurredAt: string;
+}
+
+/**
+ * Signs an outbound order-status webhook event with HMAC-SHA256 and epoch timestamp
+ * for replay-safe delivery to Rasviyo's /api/v1/connect/webhooks/order-status endpoint.
+ */
+export function signOrderStatusWebhookEvent(
+  webhookSecret: string,
+  payload: SignedOrderStatusWebhookPayload,
+  timestampEpochSec = Math.floor(Date.now() / 1000)
+): { rawBody: string; headers: Record<string, string> } {
+  const rawBody = JSON.stringify(payload);
+  const ts = String(timestampEpochSec);
+  const sig = signConnectPayload(webhookSecret, ts, rawBody);
+  return {
+    rawBody,
+    headers: {
+      'content-type': 'application/json',
+      'x-rasviyo-timestamp': ts,
+      'x-rasviyo-signature': sig,
+      'x-rasviyo-event-id': payload.eventId,
+    },
   };
 }

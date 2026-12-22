@@ -8,13 +8,14 @@ import { PrimaryButton, StatusBadge } from '../src/components/Ui';
 import { useApp } from '../src/context/AppContext';
 import { formatINR, formatOrderStatus, formatReservationStatus, t } from '../src/i18n';
 import { colors, radius } from '../src/theme';
+import { safeGoBack } from '../src/utils/navigation';
 
 /**
  * R05–R36: Rasviyo Restaurant Partner Portal (Orders, Kitchen Queue, Reservations, Connected Channels)
  */
 export default function PartnerPortalScreen() {
   const router = useRouter();
-  const { locale } = useApp();
+  const { locale, logout } = useApp();
   const [outlets, setOutlets] = useState<any[]>([]);
   const [selectedOutletId, setSelectedOutletId] = useState('ALL');
   const [orders, setOrders] = useState<any[]>([]);
@@ -22,6 +23,7 @@ export default function PartnerPortalScreen() {
   const [connections, setConnections] = useState<any[]>([]);
   const [tab, setTab] = useState<'orders' | 'reservations' | 'connectors'>('orders');
   const [orderFilter, setOrderFilter] = useState<'ALL' | 'SUBMITTED' | 'ACCEPTED' | 'PREPARING' | 'READY_FOR_PICKUP'>('ALL');
+  const [sourceFilter, setSourceFilter] = useState<'ALL' | 'WEBSITE' | 'RASVIYO_MOBILE' | 'RASVIYO_WEB' | 'POS' | 'QR_MENU'>('ALL');
   const [loading, setLoading] = useState(false);
 
   const load = useCallback(async (silent = false) => {
@@ -29,7 +31,10 @@ export default function PartnerPortalScreen() {
     try {
       const [outRes, ordRes, connRes] = await Promise.all([
         apiRequest<any[]>('/partner/outlets', { asDemoUser: 'u_partner_1' }),
-        apiRequest<any[]>(`/partner/orders?outletId=${encodeURIComponent(selectedOutletId)}`, { asDemoUser: 'u_partner_1' }),
+        apiRequest<any[]>(
+          `/partner/orders?outletId=${encodeURIComponent(selectedOutletId)}&source=${encodeURIComponent(sourceFilter)}`,
+          { asDemoUser: 'u_partner_1' },
+        ),
         apiRequest<any[]>('/partner/integrations/connections', { asDemoUser: 'u_partner_1' }),
       ]);
       const resOutlet = selectedOutletId === 'ALL' ? outRes[0]?.id : selectedOutletId;
@@ -47,7 +52,7 @@ export default function PartnerPortalScreen() {
     } finally {
       if (!silent) setLoading(false);
     }
-  }, [selectedOutletId, locale]);
+  }, [selectedOutletId, sourceFilter, locale]);
 
   useEffect(() => {
     load();
@@ -114,7 +119,7 @@ export default function PartnerPortalScreen() {
   return (
     <SafeAreaView style={s.safe}>
       <View style={s.head}>
-        <Pressable onPress={() => router.back()} style={s.back}>
+        <Pressable onPress={() => safeGoBack(router, '/home')} style={s.back} accessibilityLabel="Go back">
           <Ionicons name="arrow-back" size={24} color={colors.ink} />
         </Pressable>
         <View style={{ flex: 1 }}>
@@ -129,6 +134,16 @@ export default function PartnerPortalScreen() {
             />
           </Pressable>
         )}
+        <Pressable
+          onPress={async () => {
+            await logout();
+            router.replace('/login');
+          }}
+          style={{ paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, backgroundColor: '#FEE2E2' }}
+          accessibilityLabel="Log out"
+        >
+          <Ionicons name="log-out-outline" size={18} color="#B91C1C" />
+        </Pressable>
       </View>
 
       {/* Outlet Switcher */}
@@ -196,6 +211,16 @@ export default function PartnerPortalScreen() {
               <OrderStat label="Preparing" value={orders.filter((o) => o.orderState === 'PREPARING').length} tone="prep" />
               <OrderStat label="Ready" value={orders.filter((o) => o.orderState === 'READY_FOR_PICKUP').length} tone="ready" />
             </View>
+
+            <ScrollView horizontal nestedScrollEnabled showsHorizontalScrollIndicator={false} style={{ flexGrow: 0 }} contentContainerStyle={s.filterBar}>
+              {([
+                ['ALL', 'All Sources'], ['RASVIYO_MOBILE', 'Mobile App'], ['RASVIYO_WEB', 'Web Portal'], ['WEBSITE', 'Website'], ['POS', 'POS'], ['QR_MENU', 'QR Menu'],
+              ] as const).map(([key, label]) => (
+                <Pressable key={key} style={[s.filterChip, sourceFilter === key && s.filterChipActive]} onPress={() => setSourceFilter(key)}>
+                  <Text style={[s.filterChipText, sourceFilter === key && s.filterChipTextActive]}>{label}</Text>
+                </Pressable>
+              ))}
+            </ScrollView>
 
             <ScrollView horizontal nestedScrollEnabled showsHorizontalScrollIndicator={false} style={{ flexGrow: 0 }} contentContainerStyle={s.filterBar}>
               {([

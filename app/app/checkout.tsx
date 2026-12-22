@@ -17,6 +17,7 @@ import { PrimaryButton } from '../src/components/Ui';
 import { useApp } from '../src/context/AppContext';
 import { formatAddressLabel, formatINR, t } from '../src/i18n';
 import { colors, radius } from '../src/theme';
+import { safeGoBack } from '../src/utils/navigation';
 
 /**
  * C26–C32: Server-Authoritative Quote, Payment Method Chooser & Idempotent Order Placement
@@ -68,6 +69,7 @@ export default function CheckoutScreen() {
           quoteId: quote.quoteId,
           paymentMethod,
           deliveryNotes: notes.trim() || undefined,
+          orderSource: 'RASVIYO_MOBILE',
         },
       });
       await refreshCart();
@@ -84,7 +86,7 @@ export default function CheckoutScreen() {
   return (
     <SafeAreaView style={s.safe}>
       <View style={s.head}>
-        <Pressable onPress={() => router.back()} style={s.back}>
+        <Pressable onPress={() => safeGoBack(router, '/cart')} style={s.back}>
           <Ionicons name="arrow-back" size={24} color={colors.ink} />
         </Pressable>
         <Text style={s.title}>{t(locale, 'checkout')}</Text>

@@ -1,18 +1,26 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
+import React, { useEffect } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { PrimaryButton } from '../src/components/Ui';
 import { useApp } from '../src/context/AppContext';
 import { t } from '../src/i18n';
 import { brand, colors, radius, typography } from '../src/theme';
+import { routeForUserRoles } from '../src/utils/navigation';
 
 /**
  * C01–C03: Branded Splash, First-use intro & Language choice (guest browse allowed)
  */
 export default function Welcome() {
   const router = useRouter();
-  const { locale, setLocale } = useApp();
+  const { locale, setLocale, user } = useApp();
+
+  useEffect(() => {
+    if (user?.id) {
+      router.replace(routeForUserRoles(user.roles));
+    }
+  }, [user, router]);
 
   return (
     <SafeAreaView style={s.safe}>

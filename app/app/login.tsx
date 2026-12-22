@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Alert, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { apiRequest } from '../src/api';
@@ -8,25 +8,21 @@ import { PrimaryButton } from '../src/components/Ui';
 import { useApp } from '../src/context/AppContext';
 import { t } from '../src/i18n';
 import { colors, radius } from '../src/theme';
+import { routeForUserRoles, safeGoBack } from '../src/utils/navigation';
 
 /**
  * C04–C05: Proper Password Login, Account Registration & Mobile OTP Verification (MySQL backed)
  */
-function routeForUserRoles(roles: string[] = []): '/rider' | '/partner' | '/ops' | '/home' {
-  if (roles.includes('RIDER') && !roles.includes('SUPER_ADMIN')) return '/rider';
-  if (
-    (roles.includes('PARTNER_OWNER') || roles.includes('PARTNER_MANAGER') || roles.includes('KITCHEN_STAFF')) &&
-    !roles.includes('SUPER_ADMIN')
-  ) {
-    return '/partner';
-  }
-  if (roles.includes('OPS_ADMIN') || roles.includes('SUPER_ADMIN')) return '/ops';
-  return '/home';
-}
-
 export default function LoginScreen() {
   const router = useRouter();
-  const { locale, setSession } = useApp();
+  const { locale, user, setSession } = useApp();
+
+  // If user already has an active persisted session, keep them logged in!
+  useEffect(() => {
+    if (user?.id) {
+      router.replace(routeForUserRoles(user.roles));
+    }
+  }, [user, router]);
   const [mode, setMode] = useState<'login' | 'register' | 'otp'>('login');
 
   // Password login
@@ -162,7 +158,7 @@ export default function LoginScreen() {
               setErrorMsg(null);
               return setMode('login');
             }
-            router.back();
+            safeGoBack(router, '/home');
           }}
           style={s.back}
         >

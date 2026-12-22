@@ -262,7 +262,7 @@
     else if (state.activeTab === 'registry') renderConnectorRegistryTab(pane, body);
     else if (state.activeTab === 'ai') renderAiStudio(pane);
     else if (state.activeTab === 'sync') renderSynchronizationTab(pane, body);
-    else if (state.activeTab === 'orders') renderOrderRoutingTab(pane);
+    else if (state.activeTab === 'orders') renderOrderRoutingTab(pane, body);
     else if (state.activeTab === 'health') renderConnectionHealthTab(pane, body);
     else if (state.activeTab === 'vault') renderAuthorizationVaultTab(pane, body);
     else if (state.activeTab === 'sdk') renderSdkDocs(pane);
@@ -1252,26 +1252,275 @@
     });
   }
 
-  /* ==================== TAB 6: ORDER ROUTING ==================== */
-  function renderOrderRoutingTab(pane) {
-    const orders = state.operations?.orderRouting || [];
+  /* ==================== TAB 6: UNIVERSAL ORDER SYNC ==================== */
+  async function renderOrderRoutingTab(pane, rootBody) {
+    pane.innerHTML = '<div class="card card-pad"><p class="muted">Loading Universal Two-Way Order Synchronization telemetry...</p></div>';
+    let overview;
+    try {
+      overview = await adminApi('/admin/connect/order-sync/overview');
+    } catch (e) {
+      pane.innerHTML = `<div class="card card-pad"><p class="muted">Could not load Order Sync overview: ${esc(e.message)}</p></div>`;
+      return;
+    }
+
+    const k = overview.kpis || {};
+    const websites = overview.websites || [];
+    const mappings = overview.recentOrders || [];
+    const outbox = overview.failedJobs || [];
+    const dlq = overview.deadLetters || [];
+    const recentEvents = overview.recentEvents || [];
+
     pane.innerHTML = `
-      <div class="card card-pad">
+      <div class="kpi-grid" style="margin-bottom:14px">
+        <div class="kpi"><div class="kpi-label">Total Orders Synced</div><div class="kpi-val">${k.totalOrdersSynchronized ?? 0}</div><div class="kpi-sub">All connected restaurants</div></div>
+        <div class="kpi"><div class="kpi-label">Successful Syncs</div><div class="kpi-val">${k.successfulCount ?? 0}</div><div class="kpi-sub">Acknowledged: ${k.acknowledgedCount ?? 0}</div></div>
+        <div class="kpi"><div class="kpi-label">Pending Sync</div><div class="kpi-val">${k.pendingCount ?? 0}</div><div class="kpi-sub">Transactional outbox queue</div></div>
+        <div class="kpi"><div class="kpi-label">Failed / DLQ</div><div class="kpi-val">${k.failedCount ?? 0}</div><div class="kpi-sub">DLQ items: ${k.deadLetterCount ?? dlq.length}</div></div>
+        <div class="kpi"><div class="kpi-label">Avg Sync Latency</div><div class="kpi-val">${k.avgSyncLatencyMs ?? 0} ms</div><div class="kpi-sub">Last success: ${k.lastSuccessfulSyncAt ? new Date(k.lastSuccessfulSyncAt).toLocaleTimeString() : '—'}</div></div>
+      </div>
+
+      <div class="card card-pad" style="margin-bottom:14px">
         <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:10px;flex-wrap:wrap;gap:8px">
           <div>
-            <h3 style="margin:0">Marketplace Order Routing (${orders.length})</h3>
-            <p class="muted" style="margin:2px 0 0;font-size:12.5px">Idempotent order forwarding, authoritative totals, external order ID reconciliation, and POS/Kitchen TV handoff.</p>
+            <h3 style="margin:0">Connected Website Order Sync Controls (${websites.length})</h3>
+            <p class="muted" style="margin:2px 0 0;font-size:12.5px">Toggle order dispatch, bidirectional status webhooks, retry policies, and run live connection tests or order reconciliation per restaurant.</p>
           </div>
-          <span class="badge success">Idempotency Guard Active</span>
+          <button class="btn secondary sm" id="rcRefreshOrderSyncBtn">↻ Refresh Telemetry</button>
         </div>
         <div class="table-wrap"><table class="table">
-          <thead><tr><th>Order Ref</th><th>Restaurant</th><th>External Order ID</th><th>Lifecycle Status</th><th>Authoritative Total</th></tr></thead>
+          <thead><tr><th>Restaurant</th><th>Capabilities &amp; Health</th><th>Order Sync</th><th>2-Way Status</th><th>Retry Policy</th><th>Actions</th></tr></thead>
           <tbody>
-            ${orders.map((o) => `<tr><td><strong>${esc(o.publicRef || o.universalOrderId)}</strong></td><td>${esc(o.merchantName)}</td><td><code>${esc(o.externalOrderId || 'RECONCILING')}</code></td><td><span class="badge info">${esc(o.status)}</span></td><td><strong>${money(o.totalMinor)}</strong></td></tr>`).join('') || '<tr><td colspan="5" class="muted">No external marketplace orders routed yet.</td></tr>'}
+            ${
+              websites
+                .map((w) => {
+                  const s = w.settings || {};
+                  const cbState = s.circuitState || 'CLOSED';
+                  return `<tr>
+                    <td><strong>${esc(w.merchantName)}</strong><br/><span class="muted" style="font-size:11px">${esc(w.websiteUrl)} · ${esc(w.integrationMode)}</span></td>
+                    <td>
+                      <span class="badge ${w.orderingSupported ? 'success' : 'warning'}">${w.orderingSupported ? 'Order API Ready' : 'Menu / Read-Only'}</span>
+                      <span class="badge ${cbState === 'OPEN' ? 'danger' : 'info'}">CB: ${esc(cbState)}</span>
+                      <div class="muted" style="font-size:11px;margin-top:3px">Health ${w.healthScore ?? 100}% · Synced ${w.ordersSynced ?? 0}/${w.ordersTotal ?? 0}</div>
+                    </td>
+                    <td><input type="checkbox" class="rc-os-toggle" data-wid="${esc(w.websiteId)}" data-field="orderSyncEnabled" ${s.orderSyncEnabled ? 'checked' : ''} /></td>
+                    <td><input type="checkbox" class="rc-os-toggle" data-wid="${esc(w.websiteId)}" data-field="bidirectionalStatusSync" ${s.bidirectionalStatusSync ? 'checked' : ''} /></td>
+                    <td style="font-size:11.5px">Max ${s.maxRetries ?? 5} retries<br/>Timeout ${s.requestTimeoutMs ?? 8000}ms<br/>Backoff ${s.baseBackoffMs ?? 1500}ms</td>
+                    <td>
+                      <div class="row" style="gap:6px;flex-wrap:wrap">
+                        <button class="btn sm secondary rc-os-test" data-wid="${esc(w.websiteId)}">Test</button>
+                        <button class="btn sm secondary rc-os-reconcile" data-wid="${esc(w.websiteId)}">Reconcile</button>
+                        <button class="btn sm secondary rc-os-config" data-wid="${esc(w.websiteId)}" data-max="${s.maxRetries ?? 5}" data-timeout="${s.requestTimeoutMs ?? 8000}" data-backoff="${s.baseBackoffMs ?? 1500}" data-wh="${esc(s.webhookCallbackUrl || '')}">Configure</button>
+                      </div>
+                    </td>
+                  </tr>`;
+                })
+                .join('') || '<tr><td colspan="6" class="muted">No connected websites yet. Connect a restaurant website in the AI Connect tab.</td></tr>'
+            }
           </tbody>
         </table></div>
+        <div id="rcOsConfigBox" style="margin-top:12px"></div>
+      </div>
+
+      <div class="card card-pad" style="margin-bottom:14px">
+        <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:10px;flex-wrap:wrap;gap:8px">
+          <div>
+            <h3 style="margin:0">Synchronized Orders (${mappings.length})</h3>
+            <p class="muted" style="margin:2px 0 0;font-size:12.5px">Click <strong>Timeline</strong> on any order to inspect outbound attempts, webhooks, correlation IDs, and status transitions.</p>
+          </div>
+          <span class="badge success">Idempotency &amp; Loop Guard Active</span>
+        </div>
+        <div class="table-wrap"><table class="table">
+          <thead><tr><th>Rasviyo Order</th><th>External Order ID</th><th>Source</th><th>Fulfillment</th><th>Payment / Refund</th><th>Sync Status</th><th>Timeline</th></tr></thead>
+          <tbody>
+            ${
+              mappings
+                .map(
+                  (m) => `<tr>
+                    <td><strong>${esc(m.rasviyoPublicRef || m.rasviyoOrderId)}</strong><br/><span class="muted" style="font-size:11px">${esc(m.websiteId)}</span></td>
+                    <td><code>${esc(m.externalOrderId || 'PENDING_ACK')}</code></td>
+                    <td><span class="badge info">${esc(m.orderSource)}</span></td>
+                    <td><span class="badge warning">${esc(m.fulfillmentStatus)}</span></td>
+                    <td style="font-size:11.5px">${esc(m.paymentStatus)} / ${esc(m.refundStatus)}</td>
+                    <td><span class="badge ${m.syncStatus === 'SYNCED' ? 'success' : m.syncStatus === 'DEAD_LETTER' || m.syncStatus === 'FAILED' ? 'danger' : 'warning'}">${esc(m.syncStatus)}</span></td>
+                    <td><button class="btn sm secondary rc-os-timeline" data-oid="${esc(m.rasviyoOrderId)}">Timeline</button></td>
+                  </tr>`,
+                )
+                .join('') || '<tr><td colspan="7" class="muted">No orders synchronized yet. Place an order from Discover or the Mobile App to test live routing.</td></tr>'
+            }
+          </tbody>
+        </table></div>
+        <div id="rcOsTimelineBox" style="margin-top:12px"></div>
+      </div>
+
+      <div class="grid-2" style="gap:14px;align-items:start">
+        <div class="card card-pad">
+          <h4 style="margin:0 0 8px">Outbox &amp; Failed Sync Jobs (${outbox.length} queued · ${dlq.length} DLQ)</h4>
+          <div class="table-wrap"><table class="table">
+            <thead><tr><th>Order</th><th>State</th><th>Attempts</th><th>Last Error</th><th>Action</th></tr></thead>
+            <tbody>
+              ${
+                outbox
+                  .slice(0, 12)
+                  .map(
+                    (j) => `<tr>
+                      <td><strong>${esc(j.rasviyoOrderId)}</strong><br/><span class="muted" style="font-size:11px">${esc(j.correlationId)}</span></td>
+                      <td><span class="badge ${j.status === 'COMPLETED' ? 'success' : j.status === 'DEAD_LETTER' ? 'danger' : 'warning'}">${esc(j.status)}</span></td>
+                      <td>${j.attempts}/${j.maxRetries}</td>
+                      <td style="font-size:11.5px">${esc(j.lastError || '—')}</td>
+                      <td>${j.status !== 'COMPLETED' ? `<button class="btn sm primary rc-os-retry" data-jid="${esc(j.id)}">Retry</button>` : '<span class="muted">Done</span>'}</td>
+                    </tr>`,
+                  )
+                  .join('') || '<tr><td colspan="5" class="muted">No outbox jobs yet.</td></tr>'
+              }
+            </tbody>
+          </table></div>
+        </div>
+
+        <div class="card card-pad">
+          <h4 style="margin:0 0 8px">Recent Synchronization Events (${recentEvents.length})</h4>
+          <div class="table-wrap"><table class="table">
+            <thead><tr><th>Order</th><th>Transition</th><th>Origin</th><th>Time</th></tr></thead>
+            <tbody>
+              ${
+                recentEvents
+                  .slice(0, 12)
+                  .map(
+                    (ev) => `<tr>
+                      <td><code>${esc(ev.rasviyoOrderId)}</code></td>
+                      <td><strong>${esc(ev.fromStatus || 'NEW')} → ${esc(ev.toStatus)}</strong><br/><span class="muted" style="font-size:11px">${esc(ev.note || '')}</span></td>
+                      <td><span class="badge info">${esc(ev.origin)}</span></td>
+                      <td style="font-size:11px">${new Date(ev.occurredAt || ev.createdAt).toLocaleTimeString()}</td>
+                    </tr>`,
+                  )
+                  .join('') || '<tr><td colspan="4" class="muted">No synchronization events logged yet.</td></tr>'
+              }
+            </tbody>
+          </table></div>
+        </div>
       </div>
     `;
+
+    const refreshBtn = pane.querySelector('#rcRefreshOrderSyncBtn');
+    if (refreshBtn) refreshBtn.onclick = () => renderOrderRoutingTab(pane, rootBody);
+
+    pane.querySelectorAll('.rc-os-toggle').forEach((chk) => {
+      chk.onchange = async () => {
+        try {
+          await adminApi(`/admin/connect/order-sync/websites/${chk.dataset.wid}/settings`, {
+            method: 'PUT',
+            body: { [chk.dataset.field]: chk.checked },
+          });
+          kkToast('Order sync setting updated');
+        } catch (e) {
+          kkToast(e.message, 'error');
+          renderOrderRoutingTab(pane, rootBody);
+        }
+      };
+    });
+
+    pane.querySelectorAll('.rc-os-test').forEach((btn) => {
+      btn.onclick = async () => {
+        try {
+          const res = await adminApi(`/admin/connect/order-sync/websites/${btn.dataset.wid}/test`, { method: 'POST', body: {} });
+          kkToast(`Connection test: ${res.health?.healthy ? 'Healthy' : 'Unreachable'} (${res.health?.latencyMs ?? 0}ms) · Mode: ${res.capabilities?.mode}`);
+        } catch (e) { kkToast(e.message, 'error'); }
+      };
+    });
+
+    pane.querySelectorAll('.rc-os-reconcile').forEach((btn) => {
+      btn.onclick = async () => {
+        try {
+          const res = await adminApi(`/admin/connect/order-sync/websites/${btn.dataset.wid}/reconcile`, { method: 'POST', body: {} });
+          kkToast(`Reconciled ${res.reconciled} orders (${res.updated} updated)`);
+          renderOrderRoutingTab(pane, rootBody);
+        } catch (e) { kkToast(e.message, 'error'); }
+      };
+    });
+
+    pane.querySelectorAll('.rc-os-retry').forEach((btn) => {
+      btn.onclick = async () => {
+        try {
+          const res = await adminApi(`/admin/connect/order-sync/jobs/${btn.dataset.jid}/retry`, { method: 'POST', body: {} });
+          kkToast(`Manual retry result: ${res.status || (res.ok ? 'COMPLETED' : 'FAILED')}`);
+          renderOrderRoutingTab(pane, rootBody);
+        } catch (e) { kkToast(e.message, 'error'); }
+      };
+    });
+
+    pane.querySelectorAll('.rc-os-config').forEach((btn) => {
+      btn.onclick = () => {
+        const box = pane.querySelector('#rcOsConfigBox');
+        const wid = btn.dataset.wid;
+        box.innerHTML = `
+          <div class="card card-pad" style="background:#f8fafc;border:1px solid #cbd5e1">
+            <h4 style="margin:0 0 8px">Configure Webhook &amp; Retry Policy — <code>${esc(wid)}</code></h4>
+            <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px">
+              <label style="font-size:12px">Max Retries<input id="cfgMaxRetries" class="input" type="number" min="1" max="15" value="${esc(btn.dataset.max)}" /></label>
+              <label style="font-size:12px">Timeout (ms)<input id="cfgTimeoutMs" class="input" type="number" min="1000" max="30000" value="${esc(btn.dataset.timeout)}" /></label>
+              <label style="font-size:12px">Base Backoff (ms)<input id="cfgBackoffMs" class="input" type="number" min="250" max="60000" value="${esc(btn.dataset.backoff)}" /></label>
+              <label style="font-size:12px">Webhook Callback URL<input id="cfgWebhookUrl" class="input" type="url" placeholder="https://..." value="${esc(btn.dataset.wh)}" /></label>
+            </div>
+            <div class="row" style="gap:8px;margin-top:10px">
+              <button class="btn sm primary" id="cfgSaveBtn">Save Policy</button>
+              <button class="btn sm secondary" id="cfgCancelBtn">Cancel</button>
+            </div>
+          </div>
+        `;
+        box.querySelector('#cfgCancelBtn').onclick = () => { box.innerHTML = ''; };
+        box.querySelector('#cfgSaveBtn').onclick = async () => {
+          try {
+            await adminApi(`/admin/connect/order-sync/websites/${wid}/settings`, {
+              method: 'PUT',
+              body: {
+                maxRetries: Number(box.querySelector('#cfgMaxRetries').value),
+                requestTimeoutMs: Number(box.querySelector('#cfgTimeoutMs').value),
+                baseBackoffMs: Number(box.querySelector('#cfgBackoffMs').value),
+                webhookCallbackUrl: box.querySelector('#cfgWebhookUrl').value.trim() || undefined,
+              },
+            });
+            kkToast('Retry & webhook policy saved');
+            renderOrderRoutingTab(pane, rootBody);
+          } catch (e) { kkToast(e.message, 'error'); }
+        };
+      };
+    });
+
+    pane.querySelectorAll('.rc-os-timeline').forEach((btn) => {
+      btn.onclick = async () => {
+        const box = pane.querySelector('#rcOsTimelineBox');
+        try {
+          const tl = await adminApi(`/admin/connect/order-sync/orders/${btn.dataset.oid}/timeline`);
+          box.innerHTML = `
+            <div class="card card-pad" style="background:#f8fafc;border:1px solid #cbd5e1">
+              <div class="row" style="justify-content:space-between;align-items:center">
+                <h4 style="margin:0">Synchronization Timeline — ${esc(tl.mapping?.rasviyoPublicRef || btn.dataset.oid)}</h4>
+                <button class="btn sm secondary" id="closeTlBtn">Close</button>
+              </div>
+              <p class="muted" style="font-size:12px;margin:4px 0 8px">
+                External Order ID: <code>${esc(tl.mapping?.externalOrderId || 'PENDING')}</code> ·
+                Idempotency Key: <code>${esc(tl.mapping?.idempotencyKey || '—')}</code> ·
+                Correlation ID: <code>${esc(tl.mapping?.correlationId || '—')}</code>
+              </p>
+              <div class="grid-2" style="gap:10px">
+                <div>
+                  <strong style="font-size:12px">Status History (${(tl.history || []).length})</strong>
+                  <ul style="font-size:12px;padding-left:18px;margin:6px 0">
+                    ${(tl.history || []).map((h) => `<li><strong>${esc(h.fromStatus || 'INIT')} → ${esc(h.toStatus)}</strong> (${esc(h.origin)}) · ${new Date(h.occurredAt || h.createdAt).toLocaleTimeString()} ${h.note ? `— ${esc(h.note)}` : ''}</li>`).join('') || '<li>No status transitions recorded.</li>'}
+                  </ul>
+                </div>
+                <div>
+                  <strong style="font-size:12px">Outbound Attempts (${(tl.attempts || []).length})</strong>
+                  <ul style="font-size:12px;padding-left:18px;margin:6px 0">
+                    ${(tl.attempts || []).map((a) => `<li>Attempt #${a.attemptNumber ?? a.attemptNo} (${esc(a.action)}): <strong>${esc(a.outcome)}</strong> · HTTP ${a.httpStatus ?? '—'} · ${a.latencyMs}ms ${a.errorMessage ? `(${esc(a.errorMessage)})` : ''}</li>`).join('') || '<li>No outbound attempts yet.</li>'}
+                  </ul>
+                </div>
+              </div>
+            </div>
+          `;
+          box.querySelector('#closeTlBtn').onclick = () => { box.innerHTML = ''; };
+        } catch (e) { kkToast(e.message, 'error'); }
+      };
+    });
   }
 
   /* ==================== TAB 7: CONNECTION HEALTH & SELF-HEALING ==================== */
