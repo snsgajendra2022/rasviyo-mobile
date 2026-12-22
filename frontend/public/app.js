@@ -912,11 +912,12 @@ async function renderOrders(root) {
 }
 
 let posActiveSection = 'orders';
+let posSelectedOutlet = 'ALL';
 
 async function renderPartner(root) {
   const [outlets, orders, connections] = await Promise.all([
     api('/partner/outlets', { user: 'u_partner_1' }),
-    api('/partner/outlets/r1/orders', { user: 'u_partner_1' }),
+    api(`/partner/orders?outletId=${encodeURIComponent(posSelectedOutlet)}`, { user: 'u_partner_1' }),
     api('/partner/integrations/connections', { user: 'u_partner_1' }),
   ]);
 
@@ -1162,9 +1163,14 @@ async function renderPartner(root) {
     <div class="pi-head">
       <div>
         <h2>Live POS Orders &amp; Kitchen Display (KDS)</h2>
-        <p class="muted">Accept incoming orders, track kitchen preparation, and mark dishes ready for rider pickup.</p>
+        <p class="muted">Manage incoming orders across all local &amp; connected restaurants in real time.</p>
       </div>
-      <div class="row" style="gap:8px">
+      <div class="row" style="gap:8px;flex-wrap:wrap">
+        <select id="posOutletFilter" class="input" style="width:auto;min-width:180px">
+          <option value="ALL" ${posSelectedOutlet === 'ALL' ? 'selected' : ''}>All Restaurants (${outlets.length})</option>
+          ${outlets.map((o) => `<option value="${o.id}" ${posSelectedOutlet === o.id ? 'selected' : ''}>${o.name}</option>`).join('')}
+        </select>
+        <button class="btn secondary sm" id="posRefreshOrdersBtn">↻ Refresh</button>
         <button class="btn secondary sm" id="posOpenSwiggyBtn">Open Swiggy MCP (62 Tools) →</button>
       </div>
     </div>
@@ -1179,17 +1185,20 @@ async function renderPartner(root) {
     <div class="grid">
       ${
         orders.length === 0
-          ? '<div class="card card-pad"><p class="muted">No active kitchen orders right now.</p></div>'
+          ? '<div class="card card-pad"><p class="muted">No active kitchen orders right now. Place an order from Discover to see it appear live here.</p></div>'
           : orders
               .map(
                 (o) => `
         <div class="card card-pad">
-          <div class="row"><strong>${o.publicRef} · ${formatINR(o.totalMinor)}</strong><span class="badge warning">${o.orderState}</span></div>
+          <div class="row"><strong>${o.publicRef} · ${formatINR(o.totalMinor)}</strong><span class="badge ${o.orderState === 'DELIVERED' ? 'success' : o.orderState === 'REJECTED' || o.orderState === 'CANCELLED' ? 'danger' : 'warning'}">${o.orderState}</span></div>
+          <p class="muted" style="margin:4px 0 0;font-size:12px"><strong>${o.outletName || o.outletId}</strong> · ${o.fulfillmentMode || 'DELIVERY'}</p>
           <p class="muted" style="margin:6px 0">${o.lines.map((l) => `${l.quantity}× ${l.name}`).join(', ')}</p>
-          <div class="row" style="margin-top:12px;gap:8px">
+          <div class="row" style="margin-top:12px;gap:8px;flex-wrap:wrap">
             ${o.orderState === 'SUBMITTED' ? `<button class="btn sm act-ord" data-id="${o.id}" data-act="accept">Accept</button><button class="btn danger sm act-ord" data-id="${o.id}" data-act="reject">Reject</button>` : ''}
             ${o.orderState === 'ACCEPTED' ? `<button class="btn sm act-ord" data-id="${o.id}" data-act="start-preparation">Start Preparing</button>` : ''}
             ${o.orderState === 'PREPARING' ? `<button class="btn sm act-ord" data-id="${o.id}" data-act="ready">Mark Ready</button>` : ''}
+            ${o.orderState === 'READY_FOR_PICKUP' ? `<button class="btn sm act-ord" data-id="${o.id}" data-act="dispatch">Out for Delivery</button><button class="btn secondary sm act-ord" data-id="${o.id}" data-act="deliver">Mark Delivered</button>` : ''}
+            ${o.orderState === 'PICKED_UP' ? `<button class="btn sm act-ord" data-id="${o.id}" data-act="deliver">Mark Delivered</button>` : ''}
           </div>
         </div>`
               )
@@ -1197,6 +1206,15 @@ async function renderPartner(root) {
       }
     </div>
   `;
+  const outletFilter = main.querySelector('#posOutletFilter');
+  if (outletFilter) {
+    outletFilter.onchange = () => {
+      posSelectedOutlet = outletFilter.value;
+      renderPartner(root);
+    };
+  }
+  const refreshBtn = main.querySelector('#posRefreshOrdersBtn');
+  if (refreshBtn) refreshBtn.onclick = () => renderPartner(root);
 
   main.querySelector('#posOpenSwiggyBtn').onclick = () => {
     posActiveSection = 'swiggy-mcp';

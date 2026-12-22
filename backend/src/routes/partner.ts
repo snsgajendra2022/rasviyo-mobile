@@ -18,7 +18,10 @@ export const partnerRouter = Router();
 const PARTNER_ROLES = ['PARTNER_OWNER', 'PARTNER_MANAGER', 'PARTNER_KITCHEN', 'OPS_ADMIN'] as const;
 
 function hasOutletScope(user: { roles: string[]; outletIds: string[] }, outletId: string): boolean {
-  if (user.roles.includes('OPS_ADMIN')) return true;
+  if (user.roles.includes('OPS_ADMIN') || user.roles.includes('SUPER_ADMIN')) return true;
+  if (outletId.startsWith('rcw_') && (user.roles.includes('PARTNER_OWNER') || user.roles.includes('PARTNER_MANAGER'))) {
+    return true;
+  }
   return user.outletIds.includes(outletId);
 }
 
@@ -38,6 +41,18 @@ partnerRouter.post('/partner/outlets/:outletId/availability', requireAuth([...PA
   outlet.pausedReason = parsed.data.isOpen ? undefined : parsed.data.pausedReason || 'Paused by restaurant';
   recordAudit(req, 'PARTNER_OUTLET_AVAILABILITY', outlet.id, outlet.pausedReason);
   return ok(req, res, outlet);
+});
+
+partnerRouter.get('/partner/orders', requireAuth([...PARTNER_ROLES]), (req, res) => {
+  const filterOutletId = typeof req.query.outletId === 'string' && req.query.outletId !== 'ALL' ? req.query.outletId : null;
+  const list = Array.from(db.orders.values())
+    .filter((o) => hasOutletScope(req.user!, o.outletId) && (!filterOutletId || o.outletId === filterOutletId))
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    .map((o) => ({
+      ...o,
+      outletName: db.outlets.get(o.outletId)?.name ?? o.outletId,
+    }));
+  return ok(req, res, list);
 });
 
 partnerRouter.get('/partner/outlets/:outletId/orders', requireAuth([...PARTNER_ROLES]), (req, res) => {
@@ -142,6 +157,32 @@ partnerRouter.post('/partner/orders/:id/ready', requireAuth([...PARTNER_ROLES]),
   if (!tr.ok) return fail(req, res, 409, 'ORDER_STATE_CONFLICT', tr.error);
   if (order.externalOrderId) {
     emitKhanaKhajanaOrderStatusWebhook(order.id, 'READY_FOR_PICKUP').catch(() => undefined);
+  }
+  return ok(req, res, order);
+});
+
+partnerRouter.post('/partner/orders/:id/dispatch', requireAuth([...PARTNER_ROLES]), (req, res) => {
+  const order = db.orders.get(String(req.params.id));
+  if (!order || !hasOutletScope(req.user!, order.outletId)) {
+    return fail(req, res, 403, 'ACCESS_DENIED', 'Order not accessible.');
+  }
+  const tr = transitionOrder(order, 'PICKED_UP', req.user!.id, req.user!.roles[0], 'order.dispatched');
+  if (!tr.ok) return fail(req, res, 409, 'ORDER_STATE_CONFLICT', tr.error);
+  if (order.externalOrderId) {
+    emitKhanaKhajanaOrderStatusWebhook(order.id, 'OUT_FOR_DELIVERY').catch(() => undefined);
+  }
+  return ok(req, res, order);
+});
+
+partnerRouter.post('/partner/orders/:id/deliver', requireAuth([...PARTNER_ROLES]), (req, res) => {
+  const order = db.orders.get(String(req.params.id));
+  if (!order || !hasOutletScope(req.user!, order.outletId)) {
+    return fail(req, res, 403, 'ACCESS_DENIED', 'Order not accessible.');
+  }
+  const tr = transitionOrder(order, 'DELIVERED', req.user!.id, req.user!.roles[0], 'order.delivered');
+  if (!tr.ok) return fail(req, res, 409, 'ORDER_STATE_CONFLICT', tr.error);
+  if (order.externalOrderId) {
+    emitKhanaKhajanaOrderStatusWebhook(order.id, 'DELIVERED').catch(() => undefined);
   }
   return ok(req, res, order);
 });
