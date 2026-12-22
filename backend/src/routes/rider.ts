@@ -42,7 +42,15 @@ riderRouter.get('/rider/offers', requireAuth([...RIDER_ROLES]), (req, res) => {
 riderRouter.post('/rider/offers/:id/accept', requireAuth([...RIDER_ROLES]), (req, res) => {
   const rider = getRider(req.user!.id);
   if (!rider.online) return fail(req, res, 422, 'RIDER_OFFLINE', 'Go online before accepting delivery offers.');
-  if (rider.activeOrderId) return fail(req, res, 409, 'ACTIVE_JOB_EXISTS', 'You already have an active delivery.');
+  if (rider.activeOrderId) {
+    const existingActive = db.orders.get(rider.activeOrderId);
+    const terminalStates = ['DELIVERED', 'CANCELLED', 'REJECTED', 'EXPIRED', 'DELIVERY_FAILED'];
+    if (!existingActive || terminalStates.includes(existingActive.orderState)) {
+      rider.activeOrderId = null;
+    } else {
+      return fail(req, res, 409, 'ACTIVE_JOB_EXISTS', 'You already have an active delivery. Complete it before accepting another offer.');
+    }
+  }
 
   const offer = db.deliveryOffers.get(String(req.params.id));
   if (!offer) return fail(req, res, 404, 'OFFER_NOT_FOUND', 'Offer not found.');

@@ -62,6 +62,7 @@ export default function RiderAppScreen() {
 
   const toggleOnline = async () => {
     if (!rider) return;
+    setBanner(null);
     try {
       await apiRequest('/rider/availability', {
         method: 'POST',
@@ -70,16 +71,23 @@ export default function RiderAppScreen() {
       });
       load();
     } catch (e: any) {
-      Alert.alert(t(locale, 'cannotChangeStatus'), e.message);
+      const msg = e?.message || 'Cannot change availability status.';
+      setBanner({ type: 'error', text: msg });
+      Alert.alert(t(locale, 'cannotChangeStatus'), msg);
     }
   };
 
   const acceptOffer = async (offerId: string) => {
+    setBanner(null);
     try {
       await apiRequest(`/rider/offers/${offerId}/accept`, { method: 'POST', asDemoUser: 'u_rider_1' });
+      setBanner({ type: 'success', text: 'Delivery offer accepted! Head to the restaurant for pickup.' });
       load();
     } catch (e: any) {
-      Alert.alert(t(locale, 'offerError'), e.message);
+      const msg = e?.message || 'Could not accept delivery offer.';
+      setBanner({ type: 'error', text: msg });
+      Alert.alert(t(locale, 'offerError'), msg);
+      load(true);
     }
   };
 
