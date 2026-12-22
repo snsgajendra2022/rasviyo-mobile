@@ -79,6 +79,10 @@ export async function initMysqlAndHydrate(): Promise<boolean> {
     if (fs.existsSync(mig004Path)) {
       await pool.query(fs.readFileSync(mig004Path, 'utf8'));
     }
+    const mig005Path = path.join(__dirname, '../../sql/migrations/005_rasviyo_ai_connect_enterprise.sql');
+    if (fs.existsSync(mig005Path)) {
+      await pool.query(fs.readFileSync(mig005Path, 'utf8'));
+    }
     // Databases created before MFA existed: CREATE TABLE IF NOT EXISTS will not add new columns.
     await ensureUserMfaColumns(pool, database);
 

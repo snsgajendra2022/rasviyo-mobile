@@ -1,0 +1,16 @@
+DROP TABLE IF EXISTS system_notifications;
+DROP TABLE IF EXISTS ai_usage_metrics;
+DROP TABLE IF EXISTS restaurant_service_areas;
+DROP TABLE IF EXISTS outbox_events;
+DROP TABLE IF EXISTS order_forwarding_attempts;
+DROP TABLE IF EXISTS order_external_mappings;
+DROP TABLE IF EXISTS order_events;
+DROP TABLE IF EXISTS khana_khajana_price_overrides;
+DROP TABLE IF EXISTS khana_khajana_marketplace_settings;
+DROP TABLE IF EXISTS import_review_queue;
+DROP TABLE IF EXISTS sync_checkpoints;
+DROP TABLE IF EXISTS field_mappings;
+DROP TABLE IF EXISTS external_entity_mappings;
+DROP TABLE IF EXISTS integration_capabilities;
+DROP TABLE IF EXISTS connector_versions;
+DROP TABLE IF EXISTS integration_connectors;

@@ -388,6 +388,107 @@ export const OPENAPI_SPEC = {
         },
       },
     },
+    '/admin/connect/connectors': {
+      get: {
+        tags: ['Rasviyo AI Connect — Enterprise Platform'],
+        summary: 'List all 23 connector plugins, versions, 17 canonical capabilities, and 23 integration statuses',
+        security: [{ BearerAuth: [] }],
+        responses: { '200': { description: 'Connector registry, versions, capabilities & statuses' } },
+      },
+    },
+    '/admin/connect/capabilities-matrix': {
+      get: {
+        tags: ['Rasviyo AI Connect — Enterprise Platform'],
+        summary: 'Inspect 17-capability matrix across all connected websites and connector plugins',
+        security: [{ BearerAuth: [] }],
+        responses: { '200': { description: 'Capability matrix' } },
+      },
+    },
+    '/admin/connect/field-mappings': {
+      get: {
+        tags: ['Rasviyo AI Connect — Enterprise Platform'],
+        summary: 'List canonical field mapping rules per connector & schema version',
+        security: [{ BearerAuth: [] }],
+        responses: { '200': { description: 'Canonical field mapping rules' } },
+      },
+      post: {
+        tags: ['Rasviyo AI Connect — Enterprise Platform'],
+        summary: 'Create a canonical field mapping rule (direct, nested, array, enum, currency minor)',
+        security: [{ BearerAuth: [] }],
+        responses: { '201': { description: 'Created mapping rule' } },
+      },
+    },
+    '/admin/connect/import-review-queue': {
+      get: {
+        tags: ['Rasviyo AI Connect — Enterprise Platform'],
+        summary: 'Inspect incomplete or rejected import records awaiting admin review (never silently discarded)',
+        security: [{ BearerAuth: [] }],
+        responses: { '200': { description: 'Import review queue items' } },
+      },
+    },
+    '/admin/connect/sync/monitor': {
+      get: {
+        tags: ['Rasviyo AI Connect — Enterprise Platform'],
+        summary: 'Live synchronization monitor, cursor checkpoints, dead-letter queue, and transactional outbox',
+        security: [{ BearerAuth: [] }],
+        responses: { '200': { description: 'Sync monitor telemetry' } },
+      },
+    },
+    '/admin/connect/order-lifecycles': {
+      get: {
+        tags: ['Rasviyo AI Connect — Enterprise Platform'],
+        summary: '20-state order lifecycle state machine, immutable event history, and forwarding attempts',
+        security: [{ BearerAuth: [] }],
+        responses: { '200': { description: 'Order lifecycles and forwarding attempts' } },
+      },
+    },
+    '/admin/connect/service-areas': {
+      get: {
+        tags: ['Rasviyo AI Connect — Enterprise Platform'],
+        summary: 'Restaurant branch service areas, delivery radii, PIN codes, opening hours, and holiday schedules',
+        security: [{ BearerAuth: [] }],
+        responses: { '200': { description: 'Service areas' } },
+      },
+    },
+    '/connect/serviceability/validate': {
+      post: {
+        tags: ['Rasviyo Connect — Mobile & Web Unified Catalog'],
+        summary: 'Validate customer delivery address against branch radius, PIN codes, and holiday schedules before checkout',
+        responses: { '200': { description: 'Serviceability validation result' } },
+      },
+    },
+    '/admin/connect/ai/usage': {
+      get: {
+        tags: ['Rasviyo Connect — AI Onboarding & Diagnostics'],
+        summary: 'AI usage, token counts, estimated cost, and prompt-injection flag monitoring',
+        security: [{ BearerAuth: [] }],
+        responses: { '200': { description: 'AI usage summary' } },
+      },
+    },
+    '/admin/connect/notifications': {
+      get: {
+        tags: ['Rasviyo AI Connect — Enterprise Platform'],
+        summary: 'System notifications for sync dead-letters, credential events, and connector health',
+        security: [{ BearerAuth: [] }],
+        responses: { '200': { description: 'Notifications list' } },
+      },
+    },
+    '/partner/marketplace/settings': {
+      get: {
+        tags: ['Khana Khajana — Native Rasviyo Marketplace'],
+        summary: 'Get per-branch Rasviyo Marketplace settings, selected categories/items, POS/Kitchen TV flags & price overrides',
+        security: [{ BearerAuth: [] }],
+        responses: { '200': { description: 'Khana Khajana branch marketplace settings' } },
+      },
+    },
+    '/partner/marketplace/settings/{outletId}': {
+      put: {
+        tags: ['Khana Khajana — Native Rasviyo Marketplace'],
+        summary: 'Update Rasviyo Marketplace settings and explicit marketplace-specific price overrides for a Khana Khajana branch',
+        security: [{ BearerAuth: [] }],
+        responses: { '200': { description: 'Updated marketplace settings' } },
+      },
+    },
     '/connect/webhooks/{websiteId}': {
       post: {
         tags: ['Rasviyo Connect — Real-Time Webhooks'],

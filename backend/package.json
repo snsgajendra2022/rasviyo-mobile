@@ -5,7 +5,7 @@
   "scripts": {
     "dev": "tsx watch src/server.ts",
     "start": "tsx src/server.ts",
-    "test": "node --import tsx --test test/blueprint.test.ts test/platform-integrations.test.ts test/rasviyo-connect.test.ts",
+    "test": "node --import tsx --test test/blueprint.test.ts test/platform-integrations.test.ts test/rasviyo-connect.test.ts test/rasviyo-connect-v4.test.ts test/rasviyo-ai-connect-enterprise.test.ts",
     "load-test:connect": "tsx scripts/load-test-connect.ts",
     "typecheck": "tsc --noEmit"
   },

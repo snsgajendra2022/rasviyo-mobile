@@ -22,6 +22,46 @@ import {
   redactSecrets,
 } from './secrets.js';
 import { recordPlatformCallResult } from './syncEngine.js';
+import {
+  PROVIDER_REGISTRY,
+  V4_STATUS_RESOLUTIONS,
+  getProviderProfile,
+  matchKnownProviderByHostname,
+  matchProviderByTechnology,
+  resolveActivationMode,
+  type ProviderProfile,
+  type V4ActivationMode,
+  type V4AuthMethod,
+  type V4ConnectionStatus,
+  type V4DiscoveryFailureKind,
+  type V4IntegrationMode,
+} from './rasviyoConnectRegistry.js';
+import {
+  fetchV4AdapterCatalog,
+  fetchV4AdapterQuote,
+  submitV4AdapterOrder,
+  testV4AdapterConnection,
+  type V4AdapterConfig,
+} from './rasviyoConnectAdapters.js';
+import {
+  appendOutboxEvent,
+  completeSyncCheckpoint,
+  initOrderLifecycle,
+  mapExternalProviderStatusToEnterpriseState,
+  recordOrderForwardingAttempt,
+  transitionEnterpriseOrderState,
+  upsertExternalEntityMapping,
+} from './enterpriseConnectEngine.js';
+
+export type {
+  ProviderProfile,
+  V4ActivationMode,
+  V4AuthMethod,
+  V4ConnectionStatus,
+  V4DiscoveryFailureKind,
+  V4IntegrationMode,
+};
+export { PROVIDER_REGISTRY, V4_STATUS_RESOLUTIONS, getProviderProfile };
 
 export const RASVIYO_CONNECT_PROTOCOL = 'rasviyo-connect/1.0';
 export const DISCOVERY_PATH = '/.well-known/rasviyo-connect.json';
@@ -276,6 +316,28 @@ export interface ConnectWebsiteRecord {
   verification: ConnectVerificationState;
   connectionMode: WebsiteConnectionMode;
   platformRuntime: ConnectPlatformRuntime;
+  /** V4 Universal Provider & Capability Engine metadata */
+  providerId: string;
+  providerName: string;
+  integrationMode: V4IntegrationMode;
+  authMethod: V4AuthMethod;
+  activationMode: V4ActivationMode;
+  v4Status: V4ConnectionStatus;
+  resolutionAction: string;
+  orderingSupported: boolean;
+  browseOnly: boolean;
+  referralUrl: string | null;
+  mcpEndpoint: string | null;
+  feedUrl: string | null;
+  customEndpoints: {
+    health?: string;
+    catalog?: string;
+    quote?: string;
+    orders?: string;
+    orderStatus?: string;
+    graphql?: string;
+  } | null;
+  customAuthHeaderName: string | null;
   lifecycleState: WebsiteLifecycleState;
   published: boolean;
   tenantFilterIds: string[];
@@ -547,22 +609,67 @@ async function signedWebsiteFetch<T>(
   return { status: resp.status, data: parsed as T, latencyMs };
 }
 
-/**
- * Step 1 & 2 of Wizard: Automatically detect restaurant website technology, Khana Khajana platform
- * deployments, discovery manifest (/.well-known/rasviyo-connect.json), OpenAPI specs, and exact
- * supported vs missing capabilities (Requirements 1, 2, 3, 4, 6, 14-19, 28, 29, 39).
- */
-export async function discoverWebsiteConnector(rawWebsiteUrl: string): Promise<{
+function classifyFetchFailure(err: unknown): { kind: V4DiscoveryFailureKind; detail: string } {
+  const msg = String((err as any)?.message || err || '');
+  const code = String((err as any)?.cause?.code || (err as any)?.code || '');
+  const name = String((err as any)?.name || '');
+  if (name === 'TimeoutError' || name === 'AbortError' || /timeout|aborted/i.test(msg)) {
+    return { kind: 'REQUEST_TIMEOUT', detail: `Request timed out: ${msg}` };
+  }
+  if (/ENOTFOUND|EAI_AGAIN|getaddrinfo/i.test(`${code} ${msg}`)) {
+    return { kind: 'DNS_FAILURE', detail: `Domain DNS resolution failed (${code || 'ENOTFOUND'}).` };
+  }
+  if (/ECONNREFUSED|ECONNRESET|EHOSTUNREACH|fetch failed/i.test(`${code} ${msg}`)) {
+    return { kind: 'UNREACHABLE', detail: `Host unreachable or connection refused (${code || msg}).` };
+  }
+  return { kind: 'UNREACHABLE', detail: msg || 'Network failure during discovery.' };
+}
+
+export interface UniversalDiscoveryResult {
   websiteUrl: string;
+  domain: string;
   compatible: boolean;
   zeroConfigReady: boolean;
+  sdkRequired: boolean;
+  /** Legacy V3 connectionMode preserved for backward compatibility */
   connectionMode: WebsiteConnectionMode;
+  /** V4 Universal Provider & Integration Mode metadata */
+  providerId: string;
+  providerName: string;
+  matchedProvider: ProviderProfile;
+  recommendedMode: V4IntegrationMode;
+  availableModes: V4IntegrationMode[];
+  recommendedAuthMethod: V4AuthMethod;
+  supportedAuthMethods: V4AuthMethod[];
+  suggestedActivationMode: V4ActivationMode;
+  v4Status: V4ConnectionStatus;
+  resolutionAction: string;
+  failureKind: V4DiscoveryFailureKind;
+  availability: {
+    reachable: boolean;
+    httpStatus: number | null;
+    wafProtected: boolean;
+    wafVendor: string | null;
+    latencyMs: number;
+    detail: string;
+  };
+  discoveredEndpoints: {
+    manifestUrl: string | null;
+    mcpEndpoint: string | null;
+    openApiUrl: string | null;
+    graphqlUrl: string | null;
+    wordpressRestUrl: string | null;
+    woocommerceRestUrl: string | null;
+    healthUrl: string | null;
+  };
   detectedTechnology: string;
   isOwnInfrastructure: boolean;
   recommendedPath:
     | 'CENTRALIZED_MULTI_TENANT_HUB'
     | 'SDK_AUTO_ONBOARD'
     | 'OWN_INFRA_SDK_DEPLOYMENT'
+    | 'OFFICIAL_PROVIDER_INTEGRATION'
+    | 'PLATFORM_ADAPTER_ONBOARDING'
     | 'AI_ASSISTED_ONBOARDING';
   suggestedMerchantName: string | null;
   brandProfile: ConnectBrandProfile | null;
@@ -572,26 +679,130 @@ export async function discoverWebsiteConnector(rawWebsiteUrl: string): Promise<{
   missingCapabilities: string[];
   authorizationNotice: string;
   discoveredAt: string;
-}> {
+}
+
+/**
+ * V4.0 Universal Provider-Aware Detection Engine (Sections 1, 2, 3, 6, 9, 10).
+ * Never assumes every website must install the Rasviyo Connect SDK.
+ */
+export async function discoverWebsiteConnector(rawWebsiteUrl: string): Promise<UniversalDiscoveryResult> {
   const url = validateConnectWebsiteUrl(rawWebsiteUrl);
   const origin = `${url.protocol}//${url.host}`;
+  const domain = url.hostname.toLowerCase();
   const discoveryUrl = `${origin}${DISCOVERY_PATH}`;
+  const startAll = Date.now();
+
+  const discoveredEndpoints: UniversalDiscoveryResult['discoveredEndpoints'] = {
+    manifestUrl: null,
+    mcpEndpoint: null,
+    openApiUrl: null,
+    graphqlUrl: null,
+    wordpressRestUrl: null,
+    woocommerceRestUrl: null,
+    healthUrl: null,
+  };
+
+  // 0. Check Centralized Known External Provider Registry FIRST (e.g. Swiggy Official MCP, Zomato, ONDC)
+  const knownProvider = matchKnownProviderByHostname(domain);
+  if (
+    knownProvider &&
+    knownProvider.integrationType !== 'FIRST_PARTY_NATIVE' &&
+    knownProvider.integrationType !== 'SHARED_MULTI_TENANT'
+  ) {
+    const isMcp = knownProvider.recommendedMode === 'OFFICIAL_MCP';
+    if (knownProvider.mcpEndpoint) discoveredEndpoints.mcpEndpoint = knownProvider.mcpEndpoint;
+    const detectedCaps: string[] = ['KNOWN_PROVIDER_MATCHED'];
+    if (isMcp) detectedCaps.push('OFFICIAL_MCP_PROTOCOL');
+    if (knownProvider.catalogAccessCapability) detectedCaps.push('AUTHORIZED_CATALOG_API');
+    if (knownProvider.orderSubmissionCapability) detectedCaps.push('IDEMPOTENT_ORDER_API');
+    if (knownProvider.trackingCapability) detectedCaps.push('DELIVERY_TRACKING');
+    if (knownProvider.webhookCapability) detectedCaps.push('SIGNED_WEBHOOKS');
+
+    const missingCaps: string[] = [];
+    if (!knownProvider.orderSubmissionCapability) missingCaps.push('AUTHORIZED_ORDER_API');
+    if (!knownProvider.webhookCapability) missingCaps.push('SIGNED_WEBHOOKS');
+
+    const v4Status: V4ConnectionStatus = knownProvider.id === 'zomato' ? 'PRODUCTION_APPROVAL_PENDING' : 'PROVIDER_DETECTED';
+    const suggestedActivationMode = resolveActivationMode({
+      integrationMode: knownProvider.recommendedMode,
+      catalogVerified: knownProvider.catalogAccessCapability,
+      quoteVerified: knownProvider.catalogAccessCapability,
+      orderVerified: knownProvider.orderSubmissionCapability,
+      trackingSupported: knownProvider.trackingCapability,
+    }).activationMode;
+
+    const notice =
+      knownProvider.id === 'swiggy'
+        ? `Recognized Swiggy domain (${domain}). Automatically selected Official Swiggy Food MCP (${knownProvider.mcpEndpoint}) — Rasviyo Connect SDK is NOT required. Authenticate with OAuth 2.1 + PKCE per ${knownProvider.officialApiDocumentationUrl}.`
+        : knownProvider.id === 'zomato'
+          ? `Recognized Zomato domain (${domain}). Rasviyo Connect SDK is NOT required. Direct live ordering requires official Zomato Partner API approval; you can connect in REFERRAL_ONLY or authorized partner REST_API mode.`
+          : `Recognized ${knownProvider.providerName} domain (${domain}). Automatically selected ${knownProvider.recommendedMode} mode — Rasviyo Connect SDK is NOT required.`;
+
+    return {
+      websiteUrl: origin,
+      domain,
+      compatible: true,
+      zeroConfigReady: false,
+      sdkRequired: false,
+      connectionMode: 'CUSTOM_AI_MAPPED',
+      providerId: knownProvider.id,
+      providerName: knownProvider.providerName,
+      matchedProvider: knownProvider,
+      recommendedMode: knownProvider.recommendedMode,
+      availableModes: knownProvider.supportedModes,
+      recommendedAuthMethod: knownProvider.authMethods[0],
+      supportedAuthMethods: knownProvider.authMethods,
+      suggestedActivationMode,
+      v4Status,
+      resolutionAction: `${V4_STATUS_RESOLUTIONS[v4Status]} Docs: ${knownProvider.officialApiDocumentationUrl || origin}`,
+      failureKind: 'NONE',
+      availability: {
+        reachable: true,
+        httpStatus: 200,
+        wafProtected: false,
+        wafVendor: null,
+        latencyMs: Math.max(1, Date.now() - startAll),
+        detail: `Matched registered provider profile "${knownProvider.providerName}" directly without scraping or bypassing WAF.`,
+      },
+      discoveredEndpoints,
+      detectedTechnology: `${knownProvider.providerName} (${knownProvider.recommendedMode})`,
+      isOwnInfrastructure: false,
+      recommendedPath: 'OFFICIAL_PROVIDER_INTEGRATION',
+      suggestedMerchantName: knownProvider.providerName,
+      brandProfile: { brandName: knownProvider.providerName, country: 'India' },
+      discoveredOpenApiUrl: null,
+      manifest: null,
+      detectedCapabilities: detectedCaps,
+      missingCapabilities: missingCaps,
+      authorizationNotice: notice,
+      discoveredAt: new Date().toISOString(),
+    };
+  }
 
   const defaultNotice =
     'Compatible Rasviyo Connect endpoint verified. Click Authorize to automatically generate 256-bit AES-256-GCM credentials and establish them on both systems — no manual secret entry required.';
+
+  let manifestFailureKind: V4DiscoveryFailureKind = 'MANIFEST_MISSING';
+  let manifestFailureDetail = 'No /.well-known/rasviyo-connect.json manifest present (normal for external websites).';
+  let lastHttpStatus: number | null = null;
 
   // 1. Standard Discovery Manifest at /.well-known/rasviyo-connect.json
   try {
     const resp = await fetch(discoveryUrl, {
       method: 'GET',
       headers: { accept: 'application/json' },
-      signal: AbortSignal.timeout(6000),
+      signal: AbortSignal.timeout(5000),
     });
-    if (resp.ok) {
+    lastHttpStatus = resp.status;
+    if (resp.status === 401 || resp.status === 403) {
+      manifestFailureKind = 'ACCESS_DENIED';
+      manifestFailureDetail = `Discovery probe returned HTTP ${resp.status} (access denied / WAF protected).`;
+    } else if (resp.ok) {
       const contentType = resp.headers.get('content-type') || '';
       if (contentType.includes('json')) {
         const json = (await resp.json()) as Partial<ConnectDiscoveryManifest>;
         if (json && json.protocol === RASVIYO_CONNECT_PROTOCOL && json.endpoints?.catalog && json.capabilities) {
+          discoveredEndpoints.manifestUrl = discoveryUrl;
           const detectedCaps: string[] = ['RASVIYO_CONNECT_DISCOVERY_MANIFEST', 'AUTHORIZED_CATALOG_API'];
           const missing: string[] = [];
           if (json.capabilities.liveQuote) detectedCaps.push('LIVE_QUOTE_VERIFICATION');
@@ -606,6 +817,8 @@ export async function discoverWebsiteConnector(rawWebsiteUrl: string): Promise<{
 
           const mode: WebsiteConnectionMode = json.mode === 'MULTI_TENANT_HUB' ? 'MULTI_TENANT_HUB' : 'SDK_STANDARD';
           const isKhanaKhajana = json.platformType === 'khana-khajana-hub' || Boolean(json.isOwnInfrastructure);
+          const providerProfile = getProviderProfile(isKhanaKhajana ? 'khana_khajana' : 'rasviyo_native')!;
+          const recommendedV4Mode: V4IntegrationMode = mode === 'MULTI_TENANT_HUB' ? 'SHARED_BACKEND' : 'NATIVE_SDK';
           const techLabel =
             json.platformType === 'khana-khajana-hub'
               ? 'Khana Khajana Multi-Tenant Platform (Verified Backend)'
@@ -617,9 +830,37 @@ export async function discoverWebsiteConnector(rawWebsiteUrl: string): Promise<{
 
           return {
             websiteUrl: origin,
+            domain,
             compatible: true,
             zeroConfigReady: missing.length === 0,
+            sdkRequired: false,
             connectionMode: mode,
+            providerId: providerProfile.id,
+            providerName: providerProfile.providerName,
+            matchedProvider: providerProfile,
+            recommendedMode: recommendedV4Mode,
+            availableModes: providerProfile.supportedModes,
+            recommendedAuthMethod: 'NATIVE_PAIRING',
+            supportedAuthMethods: providerProfile.authMethods,
+            suggestedActivationMode: resolveActivationMode({
+              integrationMode: recommendedV4Mode,
+              catalogVerified: true,
+              quoteVerified: Boolean(json.capabilities.liveQuote),
+              orderVerified: Boolean(json.capabilities.orderCreate),
+              trackingSupported: Boolean(json.capabilities.deliveryTracking),
+            }).activationMode,
+            v4Status: 'NATIVE_CONNECTOR_AVAILABLE',
+            resolutionAction: V4_STATUS_RESOLUTIONS.NATIVE_CONNECTOR_AVAILABLE,
+            failureKind: 'NONE',
+            availability: {
+              reachable: true,
+              httpStatus: 200,
+              wafProtected: false,
+              wafVendor: null,
+              latencyMs: Math.max(1, Date.now() - startAll),
+              detail: 'Native Rasviyo Connect discovery manifest verified.',
+            },
+            discoveredEndpoints,
             detectedTechnology: techLabel,
             isOwnInfrastructure: isKhanaKhajana,
             recommendedPath: mode === 'MULTI_TENANT_HUB' ? 'CENTRALIZED_MULTI_TENANT_HUB' : 'SDK_AUTO_ONBOARD',
@@ -636,134 +877,434 @@ export async function discoverWebsiteConnector(rawWebsiteUrl: string): Promise<{
             discoveredAt: new Date().toISOString(),
           };
         }
+        manifestFailureKind = 'INVALID_RESPONSE';
+        manifestFailureDetail = 'Discovery endpoint returned JSON without valid Rasviyo Connect protocol schema.';
       }
     }
-  } catch {
-    // Proceed to technology & platform fingerprinting below
+  } catch (err) {
+    const classified = classifyFetchFailure(err);
+    manifestFailureKind = classified.kind;
+    manifestFailureDetail = classified.detail;
   }
 
-  // 2. Fingerprint website technology, Khana Khajana backend presence, and OpenAPI docs
-  let detectedTechnology = 'Custom / Unknown Website';
+  // 2. Parallel Universal Probes: /health (Khana Khajana), Homepage Tech + WAF, WooCommerce/WordPress, GraphQL, OpenAPI
+  let detectedTechnology = 'Custom / Independent Restaurant Website';
   let isOwnInfrastructure = false;
   let suggestedMerchantName: string | null = null;
   let discoveredOpenApiUrl: string | null = null;
+  let reachable = false;
+  let wafProtected = false;
+  let wafVendor: string | null = null;
+  let detectedWoo = false;
+  let detectedWordPress = false;
+  let detectedShopify = false;
+  let detectedGraphql = false;
+  let homepageFailureKind: V4DiscoveryFailureKind = manifestFailureKind;
+  let homepageFailureDetail = manifestFailureDetail;
   const detectedCapabilities: string[] = [];
 
-  // Probe /health & /api/v1/public/outlets for existing Khana Khajana / Rasviyo deployments
+  // 2a. Probe /health for Khana Khajana / Rasviyo deployments
   try {
-    const hResp = await fetch(`${origin}/health`, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(3000) });
-    if (hResp.ok && (hResp.headers.get('content-type') || '').includes('json')) {
-      const hJson = (await hResp.json()) as { data?: { service?: string }; service?: string };
-      const svc = String(hJson?.data?.service ?? hJson?.service ?? '').toLowerCase();
-      if (svc.includes('rasviyo') || svc.includes('khana')) {
-        detectedTechnology = 'Khana Khajana Platform (SDK Manifest Not Yet Mounted)';
-        isOwnInfrastructure = true;
-        suggestedMerchantName = 'Khana Khajana Restaurant Platform';
-        detectedCapabilities.push('KHANA_KHAJANA_BACKEND_DETECTED');
+    const hResp = await fetch(`${origin}/health`, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(2500) });
+    if (hResp.ok) {
+      reachable = true;
+      lastHttpStatus = hResp.status;
+      if ((hResp.headers.get('content-type') || '').includes('json')) {
+        const hJson = (await hResp.json()) as { data?: { service?: string }; service?: string };
+        const svc = String(hJson?.data?.service ?? hJson?.service ?? '').toLowerCase();
+        if (svc.includes('rasviyo') || svc.includes('khana')) {
+          detectedTechnology = 'Khana Khajana Platform (SDK Manifest Not Yet Mounted)';
+          isOwnInfrastructure = true;
+          suggestedMerchantName = 'Khana Khajana Restaurant Platform';
+          discoveredEndpoints.healthUrl = `${origin}/health`;
+          detectedCapabilities.push('KHANA_KHAJANA_BACKEND_DETECTED');
+        }
       }
     }
   } catch {
     // ignore
   }
 
-  // Probe homepage headers & HTML fingerprint
+  // 2b. Probe homepage headers & HTML fingerprint (never bypass WAF; report honestly!)
   try {
-    const pageResp = await fetch(origin, { headers: { accept: 'text/html,application/json' }, signal: AbortSignal.timeout(4000) });
+    const pageResp = await fetch(origin, {
+      headers: { accept: 'text/html,application/json', 'user-agent': 'RasviyoConnect-Discovery/4.0' },
+      signal: AbortSignal.timeout(4000),
+    });
+    lastHttpStatus = pageResp.status;
+    reachable = true;
     const poweredBy = (pageResp.headers.get('x-powered-by') || '').toLowerCase();
     const serverHdr = (pageResp.headers.get('server') || '').toLowerCase();
     const setCookie = (pageResp.headers.get('set-cookie') || '').toLowerCase();
+    const viaHdr = (pageResp.headers.get('via') || '').toLowerCase();
     const html = (await pageResp.text()).slice(0, 24000);
     const htmlLower = html.toLowerCase();
 
-    const titleMatch = html.match(/<title[^>]*>([^<]{2,80})<\/title>/i);
-    if (titleMatch && !suggestedMerchantName) {
-      suggestedMerchantName = titleMatch[1].trim().replace(/\s+/g, ' ');
+    const isCloudFront = serverHdr.includes('cloudfront') || viaHdr.includes('cloudfront') || htmlLower.includes('the request could not be satisfied');
+    const isCloudflare = pageResp.headers.has('cf-ray') || htmlLower.includes('attention required! | cloudflare');
+    wafProtected = pageResp.status === 403 && (isCloudFront || isCloudflare || htmlLower.includes('access denied') || htmlLower.includes('forbidden'));
+    if (wafProtected) {
+      wafVendor = isCloudFront ? 'AWS CloudFront WAF' : isCloudflare ? 'Cloudflare WAF' : 'CDN / WAF';
+      homepageFailureKind = 'ACCESS_DENIED';
+      homepageFailureDetail = `Website returned HTTP 403 (${wafVendor}). Rasviyo does not bypass WAFs — connect using an authorized API, JSON/CSV feed, or Referral mode.`;
+    } else if (pageResp.status === 401 || pageResp.status === 403) {
+      homepageFailureKind = 'ACCESS_DENIED';
+      homepageFailureDetail = `Website returned HTTP ${pageResp.status} (access denied).`;
+    } else {
+      homepageFailureKind = 'MANIFEST_MISSING';
+      homepageFailureDetail = `Website is reachable (HTTP ${pageResp.status}). Rasviyo Connect SDK manifest is optional — choose any supported integration mode.`;
+    }
+
+    if (pageResp.ok && !wafProtected) {
+      const titleMatch = html.match(/<title[^>]*>([^<]{2,80})<\/title>/i);
+      const rawTitle = titleMatch ? titleMatch[1].trim().replace(/\s+/g, ' ') : '';
+      const isErrorTitle = /\b(error|403|404|500|502|503|access denied|forbidden|blocked|not found|could not be satisfied|just a moment|attention required)\b/i.test(rawTitle);
+      if (rawTitle && !isErrorTitle && !suggestedMerchantName) {
+        suggestedMerchantName = rawTitle;
+      }
     }
 
     if (!isOwnInfrastructure) {
       if (htmlLower.includes('khana khajana') || htmlLower.includes('rasviyo')) {
         detectedTechnology = 'Khana Khajana / Rasviyo Web App (Own Infrastructure)';
         isOwnInfrastructure = true;
+      } else if (htmlLower.includes('cdn.shopify.com') || pageResp.headers.has('x-shopid') || pageResp.headers.has('x-shopify-stage')) {
+        detectedTechnology = 'Shopify Storefront';
+        detectedShopify = true;
+        detectedCapabilities.push('SHOPIFY_PLATFORM_DETECTED');
+      } else if (htmlLower.includes('woocommerce') || htmlLower.includes('wc-blocks')) {
+        detectedTechnology = 'WooCommerce (WordPress)';
+        detectedWoo = true;
+        detectedCapabilities.push('WOOCOMMERCE_DETECTED');
+      } else if (htmlLower.includes('wp-content') || htmlLower.includes('wp-includes')) {
+        detectedTechnology = 'WordPress';
+        detectedWordPress = true;
+        detectedCapabilities.push('WORDPRESS_DETECTED');
       } else if (htmlLower.includes('/_next/') || poweredBy.includes('next.js')) {
         detectedTechnology = 'Next.js (React / Node.js)';
-      } else if (setCookie.includes('laravel_session') || htmlLower.includes('csrf-token') && poweredBy.includes('php')) {
+      } else if (setCookie.includes('laravel_session') || (htmlLower.includes('csrf-token') && poweredBy.includes('php'))) {
         detectedTechnology = 'Laravel (PHP)';
-      } else if (htmlLower.includes('cdn.shopify.com') || pageResp.headers.has('x-shopid')) {
-        detectedTechnology = 'Shopify Storefront (Third-Party Platform)';
-      } else if (htmlLower.includes('wp-content') || htmlLower.includes('woocommerce')) {
-        detectedTechnology = 'WordPress / WooCommerce (Third-Party Platform)';
+      } else if (setCookie.includes('csrftoken') && (poweredBy.includes('python') || htmlLower.includes('django'))) {
+        detectedTechnology = 'Django (Python)';
+      } else if (pageResp.headers.has('x-application-context') || setCookie.includes('jsessionid')) {
+        detectedTechnology = 'Spring Boot (Java)';
       } else if (poweredBy.includes('express') || serverHdr.includes('node')) {
         detectedTechnology = 'Node.js / Express';
-      } else if (poweredBy.includes('php')) {
-        detectedTechnology = 'PHP Web Application';
+      } else if (wafProtected) {
+        detectedTechnology = `Protected Restaurant Website (${wafVendor})`;
       } else if (htmlLower.includes('<html')) {
-        detectedTechnology = 'Static / Public HTML Restaurant Website';
+        detectedTechnology = 'Independent Web Restaurant';
       }
     }
-  } catch {
-    // ignore unreachable homepage
+  } catch (err) {
+    const classified = classifyFetchFailure(err);
+    if (!reachable) {
+      homepageFailureKind = classified.kind;
+      homepageFailureDetail = classified.detail;
+    }
   }
 
-  // Probe standard OpenAPI locations for AI-assisted onboarding
-  for (const specPath of ['/api/openapi.json', '/openapi.json', '/swagger.json']) {
+  // 2c. Only probe secondary API discovery endpoints if host is reachable (saves time on DNS failure/offline hosts)
+  if (reachable) {
+    // WooCommerce REST API check (strict JSON validation so catch-all SPA HTML never false-positives)
     try {
-      const sResp = await fetch(`${origin}${specPath}`, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(2500) });
-      if (sResp.ok && (sResp.headers.get('content-type') || '').includes('json')) {
-        const sJson = (await sResp.json()) as { openapi?: string; swagger?: string; paths?: unknown };
-        if (sJson && (sJson.openapi || sJson.swagger || sJson.paths)) {
-          discoveredOpenApiUrl = `${origin}${specPath}`;
-          detectedCapabilities.push('OPENAPI_DOCUMENTATION_AVAILABLE');
-          break;
+      const wcResp = await fetch(`${origin}/wp-json/wc/v3`, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(2500) });
+      const wcCt = (wcResp.headers.get('content-type') || '').toLowerCase();
+      if ((wcResp.status === 200 || wcResp.status === 401) && wcCt.includes('json')) {
+        const wcJson = (await wcResp.json().catch(() => null)) as { namespace?: string; code?: string; routes?: unknown } | null;
+        const isValidWc = Boolean(
+          wcJson &&
+            (String(wcJson.namespace || '').startsWith('wc/') ||
+              String(wcJson.code || '').includes('woocommerce') ||
+              String(wcJson.code || '').includes('rest_'))
+        );
+        if (isValidWc) {
+          detectedWoo = true;
+          discoveredEndpoints.woocommerceRestUrl = `${origin}/wp-json/wc/v3`;
+          if (!detectedCapabilities.includes('WOOCOMMERCE_DETECTED')) detectedCapabilities.push('WOOCOMMERCE_DETECTED');
+          detectedCapabilities.push('WOOCOMMERCE_REST_API');
+          detectedTechnology = 'WooCommerce (REST API v3 Detected)';
         }
       }
     } catch {
       // ignore
     }
+
+    // WordPress REST API check
+    if (!detectedWoo) {
+      try {
+        const wpResp = await fetch(`${origin}/wp-json/`, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(2500) });
+        if (wpResp.ok && (wpResp.headers.get('content-type') || '').includes('json')) {
+          const wpJson = (await wpResp.json()) as { namespaces?: string[]; name?: string };
+          if (Array.isArray(wpJson?.namespaces)) {
+            detectedWordPress = true;
+            discoveredEndpoints.wordpressRestUrl = `${origin}/wp-json/`;
+            if (!detectedCapabilities.includes('WORDPRESS_DETECTED')) detectedCapabilities.push('WORDPRESS_DETECTED');
+            if (wpJson.name && !suggestedMerchantName) suggestedMerchantName = wpJson.name;
+            if (wpJson.namespaces.some((ns) => ns.startsWith('wc/'))) {
+              detectedWoo = true;
+              discoveredEndpoints.woocommerceRestUrl = `${origin}/wp-json/wc/v3`;
+              detectedCapabilities.push('WOOCOMMERCE_REST_API');
+              detectedTechnology = 'WooCommerce (REST API v3 Detected)';
+            } else {
+              detectedTechnology = 'WordPress (WP REST API Detected)';
+            }
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    // GraphQL endpoint check
+    for (const gqlPath of ['/graphql', '/api/graphql']) {
+      try {
+        const gResp = await fetch(`${origin}${gqlPath}`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', accept: 'application/json' },
+          body: JSON.stringify({ query: '{ __typename }' }),
+          signal: AbortSignal.timeout(2000),
+        });
+        if (gResp.status === 200 || gResp.status === 400 || gResp.status === 401) {
+          const ct = gResp.headers.get('content-type') || '';
+          if (ct.includes('json')) {
+            const gj = (await gResp.json().catch(() => ({}))) as { data?: unknown; errors?: unknown };
+            if (gj.data || gj.errors) {
+              detectedGraphql = true;
+              discoveredEndpoints.graphqlUrl = `${origin}${gqlPath}`;
+              detectedCapabilities.push('GRAPHQL_API_DETECTED');
+              break;
+            }
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    // OpenAPI / Swagger spec discovery
+    for (const specPath of ['/api/openapi.json', '/openapi.json', '/swagger.json']) {
+      try {
+        const sResp = await fetch(`${origin}${specPath}`, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(2000) });
+        if (sResp.ok && (sResp.headers.get('content-type') || '').includes('json')) {
+          const sJson = (await sResp.json()) as { openapi?: string; swagger?: string; paths?: unknown };
+          if (sJson && (sJson.openapi || sJson.swagger || sJson.paths)) {
+            discoveredOpenApiUrl = `${origin}${specPath}`;
+            discoveredEndpoints.openApiUrl = discoveredOpenApiUrl;
+            detectedCapabilities.push('OPENAPI_DOCUMENTATION_AVAILABLE');
+            break;
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }
   }
 
-  const missingCapabilities = [
-    'RASVIYO_CONNECT_DISCOVERY_MANIFEST',
-    'AUTHORIZED_CATALOG_API',
-    'LIVE_QUOTE_VERIFICATION',
-    'IDEMPOTENT_ORDER_API',
-    'SIGNED_WEBHOOKS',
-  ];
+  // Clean domain-derived brand fallback
+  if (!suggestedMerchantName) {
+    const cleanHost = url.hostname.replace(/^www\./i, '').split('.')[0] || url.hostname;
+    suggestedMerchantName = cleanHost.charAt(0).toUpperCase() + cleanHost.slice(1);
+  }
+
+  // 3. Resolve best Provider Profile, Recommended Mode, Status, and Resolution Action (Sections 2, 3, 9, 10)
+  const matchedProvider = matchProviderByTechnology(
+    detectedWoo
+      ? 'woocommerce'
+      : detectedShopify
+        ? 'shopify'
+        : detectedWordPress
+          ? 'wordpress'
+          : isOwnInfrastructure
+            ? 'khana khajana'
+            : detectedTechnology
+  );
+
+  let recommendedMode: V4IntegrationMode = matchedProvider.recommendedMode;
+  if (detectedWoo) recommendedMode = 'WOOCOMMERCE';
+  else if (detectedShopify) recommendedMode = 'SHOPIFY';
+  else if (discoveredOpenApiUrl) recommendedMode = 'REST_API';
+  else if (detectedGraphql) recommendedMode = 'GRAPHQL_API';
+  else if (isOwnInfrastructure) recommendedMode = 'NATIVE_SDK';
+  else if (wafProtected) recommendedMode = 'REST_API';
+  else recommendedMode = 'AI_ASSISTED';
+
+  const availableModes = Array.from(
+    new Set<V4IntegrationMode>([
+      recommendedMode,
+      ...matchedProvider.supportedModes,
+      'REST_API',
+      'JSON_FEED',
+      'CSV_FEED',
+      'AI_ASSISTED',
+      'REFERRAL_ONLY',
+    ])
+  );
+
+  let v4Status: V4ConnectionStatus;
+  if (!reachable && (homepageFailureKind === 'DNS_FAILURE' || homepageFailureKind === 'REQUEST_TIMEOUT' || homepageFailureKind === 'UNREACHABLE')) {
+    v4Status = 'TEMPORARILY_UNAVAILABLE';
+  } else if (wafProtected || homepageFailureKind === 'ACCESS_DENIED') {
+    v4Status = 'PROVIDER_ACCESS_DENIED';
+  } else if (detectedWoo || detectedShopify || discoveredOpenApiUrl || detectedGraphql) {
+    v4Status = 'AUTHORIZATION_REQUIRED';
+  } else if (isOwnInfrastructure) {
+    v4Status = 'SDK_INSTALLATION_REQUIRED';
+  } else {
+    v4Status = 'API_DOCUMENTATION_REQUIRED';
+  }
+
+  const compatible = Boolean(detectedWoo || detectedShopify || discoveredOpenApiUrl || detectedGraphql);
+  const sdkRequired = Boolean(isOwnInfrastructure && !compatible);
+
+  const missingCapabilities: string[] = [];
+  if (sdkRequired) missingCapabilities.push('RASVIYO_CONNECT_DISCOVERY_MANIFEST');
+  if (!detectedWoo && !detectedShopify && !discoveredOpenApiUrl && !detectedGraphql) {
+    missingCapabilities.push('AUTHORIZED_CATALOG_API');
+  }
+  if (!detectedWoo && !detectedShopify) missingCapabilities.push('IDEMPOTENT_ORDER_API');
+
+  const suggestedActivationMode = resolveActivationMode({
+    integrationMode: recommendedMode,
+    catalogVerified: true,
+    quoteVerified: recommendedMode === 'WOOCOMMERCE' || recommendedMode === 'SHOPIFY' || recommendedMode === 'NATIVE_SDK',
+    orderVerified: recommendedMode === 'WOOCOMMERCE' || recommendedMode === 'NATIVE_SDK',
+    trackingSupported: recommendedMode === 'NATIVE_SDK',
+  }).activationMode;
+
+  const authorizationNotice =
+    v4Status === 'TEMPORARILY_UNAVAILABLE'
+      ? `Website could not be reached (${homepageFailureKind}: ${homepageFailureDetail}). Verify the URL/DNS or configure an authorized feed/referral link.`
+      : v4Status === 'PROVIDER_ACCESS_DENIED'
+        ? `${wafVendor || 'Remote website'} blocked automated probing (HTTP ${lastHttpStatus}). Rasviyo does NOT bypass security protections — choose Authorized REST API, JSON/CSV Feed, or Referral-Only mode below.`
+        : detectedWoo
+          ? `WooCommerce detected! Select WooCommerce mode and enter your WooCommerce Consumer Key & Consumer Secret (no Rasviyo SDK required).`
+          : detectedShopify
+            ? `Shopify storefront detected! Enter your Shopify Storefront/Admin API access token to sync products & enable external checkout (no Rasviyo SDK required).`
+            : discoveredOpenApiUrl
+              ? `OpenAPI documentation found at ${discoveredOpenApiUrl}! Connect via REST_API mode or analyze with AI Assistant (no Rasviyo SDK required).`
+              : detectedGraphql
+                ? `GraphQL API detected at ${discoveredEndpoints.graphqlUrl}! Connect via GRAPHQL_API mode with your API token (no Rasviyo SDK required).`
+                : isOwnInfrastructure
+                  ? 'Khana Khajana / own infrastructure detected without /.well-known/rasviyo-connect.json. Mount @rasviyo/connect-sdk or use Shared Backend mode.'
+                  : 'No Rasviyo SDK required! Connect this restaurant using Authorized REST API, GraphQL, JSON/CSV Feed, AI-Assisted Onboarding, or Referral-Only mode.';
 
   return {
     websiteUrl: origin,
-    compatible: false,
+    domain,
+    compatible,
     zeroConfigReady: false,
+    sdkRequired,
     connectionMode: 'CUSTOM_AI_MAPPED',
+    providerId: matchedProvider.id,
+    providerName: matchedProvider.providerName,
+    matchedProvider,
+    recommendedMode,
+    availableModes,
+    recommendedAuthMethod: matchedProvider.authMethods[0] ?? 'API_KEY',
+    supportedAuthMethods: Array.from(
+      new Set<V4AuthMethod>([...matchedProvider.authMethods, 'API_KEY', 'BEARER_TOKEN', 'API_KEY_AND_SECRET', 'OAUTH2', 'OAUTH2_PKCE', 'NONE'])
+    ),
+    suggestedActivationMode,
+    v4Status,
+    resolutionAction: V4_STATUS_RESOLUTIONS[v4Status],
+    failureKind: homepageFailureKind,
+    availability: {
+      reachable,
+      httpStatus: lastHttpStatus,
+      wafProtected,
+      wafVendor,
+      latencyMs: Math.max(1, Date.now() - startAll),
+      detail: homepageFailureDetail,
+    },
+    discoveredEndpoints,
     detectedTechnology,
     isOwnInfrastructure,
-    recommendedPath: isOwnInfrastructure ? 'OWN_INFRA_SDK_DEPLOYMENT' : 'AI_ASSISTED_ONBOARDING',
+    recommendedPath: isOwnInfrastructure
+      ? 'OWN_INFRA_SDK_DEPLOYMENT'
+      : detectedWoo || detectedShopify || discoveredOpenApiUrl || detectedGraphql
+        ? 'PLATFORM_ADAPTER_ONBOARDING'
+        : 'AI_ASSISTED_ONBOARDING',
     suggestedMerchantName,
     brandProfile: suggestedMerchantName ? { brandName: suggestedMerchantName } : null,
     discoveredOpenApiUrl,
     manifest: null,
     detectedCapabilities,
     missingCapabilities,
-    authorizationNotice: isOwnInfrastructure
-      ? 'This website belongs to your own authorized infrastructure but does not yet expose /.well-known/rasviyo-connect.json. Deploy @rasviyo/connect-sdk via the approved deployment workflow to enable zero-config onboarding.'
-      : 'No compatible Rasviyo Connect SDK detected at /.well-known/rasviyo-connect.json. Launch AI-Assisted Onboarding to inspect authorized API docs & generate a reviewable adapter, or supply provider-issued third-party credentials (Rasviyo never modifies external sites without access and never fabricates third-party credentials).',
+    authorizationNotice,
     discoveredAt: new Date().toISOString(),
   };
 }
 
+function isExternalV4AdapterMode(mode: V4IntegrationMode): boolean {
+  return mode !== 'NATIVE_SDK' && mode !== 'SHARED_BACKEND';
+}
+
+function buildV4AdapterConfig(website: ConnectWebsiteRecord): V4AdapterConfig {
+  const decryptedSecret = website.apiSecretEnc ? decryptSecret(website.apiSecretEnc) : undefined;
+  const cleanSecret = decryptedSecret && !decryptedSecret.startsWith('no_secret_required:') ? decryptedSecret : undefined;
+  const cleanKey =
+    website.apiKey && website.apiKey !== 'no_auth_required' && website.apiKey !== 'provider_issued_key'
+      ? website.apiKey
+      : undefined;
+  return {
+    websiteUrl: website.websiteUrl,
+    merchantName: website.merchantName,
+    providerId: website.providerId,
+    integrationMode: website.integrationMode,
+    mcpEndpoint: website.mcpEndpoint || undefined,
+    feedUrl: website.feedUrl || undefined,
+    customEndpoints: website.customEndpoints || undefined,
+    auth: {
+      authMethod: website.authMethod,
+      apiKey: cleanKey,
+      apiSecret: cleanSecret,
+      bearerToken:
+        website.authMethod === 'BEARER_TOKEN' || website.authMethod === 'OAUTH2' || website.authMethod === 'OAUTH2_PKCE'
+          ? cleanSecret
+          : undefined,
+      customHeaderName: website.customAuthHeaderName || undefined,
+    },
+  };
+}
+
 /**
- * Step 3 of Wizard: Automatic 256-bit credential generation & dual-system authorization flow
- * for compatible Rasviyo Connect websites, or encrypted storage for provider-issued 3rd-party credentials.
+ * Step 3 of Wizard: V4 Universal Authorization Flow (Sections 3, 5, 6, 7, 8).
+ * Dynamically adapts to all 12 integration modes & 8 authentication methods without
+ * requiring an API secret for native pairing, JSON/CSV feeds, or referral-only listings.
  */
 export async function authorizeWebsiteConnection(params: {
   websiteUrl: string;
   merchantName?: string;
-  /** Optional: omitted for compatible SDK sites (auto-generated 256-bit secret); required for 3rd-party custom APIs */
+  /** Optional dynamic credentials based on authMethod */
   apiKey?: string;
   apiSecret?: string;
+  bearerToken?: string;
+  oauthAccessToken?: string;
+  consumerKey?: string;
+  consumerSecret?: string;
+  serviceAccountJson?: string;
   webhookSecret?: string;
   /** Optional one-time grant code issued by restaurant admin to approve automatic dual-system credential handshake */
   authorizationGrantCode?: string;
   connectionMode?: WebsiteConnectionMode;
+  /** V4 Universal Provider & Integration Overrides */
+  providerId?: string;
+  integrationMode?: V4IntegrationMode;
+  authMethod?: V4AuthMethod;
+  activationMode?: V4ActivationMode;
+  mcpEndpoint?: string;
+  feedUrl?: string;
+  referralUrl?: string;
+  customEndpoints?: {
+    health?: string;
+    catalog?: string;
+    quote?: string;
+    orders?: string;
+    orderStatus?: string;
+    graphql?: string;
+  };
+  customAuthHeaderName?: string;
   platformRuntime?: ConnectPlatformRuntime;
   tenantFilterIds?: string[];
   syncIntervalMinutes?: number;
@@ -781,6 +1322,11 @@ export async function authorizeWebsiteConnection(params: {
   let detectedTechnology = 'Rasviyo Connect SDK';
   let isOwnInfrastructure = false;
   let discoveredBrand: ConnectBrandProfile | null = null;
+  let discoveredProviderId = params.providerId || '';
+  let discoveredV4Mode: V4IntegrationMode | null = params.integrationMode ?? null;
+  let discoveredAuthMethod: V4AuthMethod | null = params.authMethod ?? null;
+  let discoveredMcpEndpoint = params.mcpEndpoint || null;
+
   if (!manifest) {
     const disc = await discoverWebsiteConnector(origin);
     manifest = disc.manifest;
@@ -788,24 +1334,66 @@ export async function authorizeWebsiteConnection(params: {
     detectedTechnology = disc.detectedTechnology;
     isOwnInfrastructure = disc.isOwnInfrastructure;
     discoveredBrand = disc.brandProfile;
+    if (!discoveredProviderId) discoveredProviderId = disc.providerId;
+    if (!discoveredV4Mode) discoveredV4Mode = disc.recommendedMode;
+    if (!discoveredAuthMethod) discoveredAuthMethod = disc.recommendedAuthMethod;
+    if (!discoveredMcpEndpoint) discoveredMcpEndpoint = disc.discoveredEndpoints.mcpEndpoint;
   } else {
     isOwnInfrastructure = Boolean(manifest.isOwnInfrastructure || manifest.platformType === 'khana-khajana-hub');
     discoveredBrand = manifest.brandProfile ?? null;
+    if (!discoveredProviderId) discoveredProviderId = isOwnInfrastructure ? 'khana_khajana' : 'rasviyo_native';
+    if (!discoveredV4Mode) discoveredV4Mode = manifest.mode === 'MULTI_TENANT_HUB' ? 'SHARED_BACKEND' : 'NATIVE_SDK';
+    if (!discoveredAuthMethod) discoveredAuthMethod = 'NATIVE_PAIRING';
   }
+
+  const providerProfile = getProviderProfile(discoveredProviderId) ?? getProviderProfile('custom_ordering_api')!;
+  const integrationMode: V4IntegrationMode =
+    discoveredV4Mode ?? (detectedMode === 'MULTI_TENANT_HUB' ? 'SHARED_BACKEND' : detectedMode === 'SDK_STANDARD' ? 'NATIVE_SDK' : 'AI_ASSISTED');
+
+  // Keep legacy connectionMode aligned with V4 integrationMode
+  if (integrationMode === 'SHARED_BACKEND') detectedMode = 'MULTI_TENANT_HUB';
+  else if (integrationMode === 'NATIVE_SDK') detectedMode = 'SDK_STANDARD';
+  else detectedMode = 'CUSTOM_AI_MAPPED';
+
+  const authMethod: V4AuthMethod =
+    discoveredAuthMethod ??
+    (integrationMode === 'NATIVE_SDK' || integrationMode === 'SHARED_BACKEND'
+      ? 'NATIVE_PAIRING'
+      : integrationMode === 'REFERRAL_ONLY' || integrationMode === 'JSON_FEED' || integrationMode === 'CSV_FEED'
+        ? 'NONE'
+        : providerProfile.authMethods[0] ?? 'API_KEY');
 
   const now = new Date().toISOString();
   const id = `rcw_${crypto.randomBytes(5).toString('hex')}`;
   const platformId = `plat_rcw_${id.slice(4)}`;
-  const merchantName = (params.merchantName || manifest?.merchantName || url.hostname).trim();
+  const merchantName = (params.merchantName || manifest?.merchantName || discoveredBrand?.brandName || url.hostname).trim();
   const code = merchantName.toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 28) + '_' + id.slice(-4).toUpperCase();
   const webhookCallbackUrl = `${(params.rasviyoPublicBaseUrl || 'http://192.168.1.58:4000').replace(/\/+$/, '')}/api/v1/connect/webhooks/${id}`;
 
+  const effectiveCredential =
+    params.apiSecret?.trim() ||
+    params.oauthAccessToken?.trim() ||
+    params.bearerToken?.trim() ||
+    params.consumerSecret?.trim() ||
+    params.serviceAccountJson?.trim() ||
+    '';
+  const effectiveApiKey = params.apiKey?.trim() || params.consumerKey?.trim() || '';
+
   const supportsAutoProvision = Boolean(
     manifest &&
-      detectedMode !== 'CUSTOM_AI_MAPPED' &&
+      (integrationMode === 'NATIVE_SDK' || integrationMode === 'SHARED_BACKEND') &&
       manifest.endpoints?.authorize &&
-      !params.apiSecret
+      !effectiveCredential
   );
+
+  const isSecretOptionalMode =
+    integrationMode === 'REFERRAL_ONLY' ||
+    integrationMode === 'JSON_FEED' ||
+    integrationMode === 'CSV_FEED' ||
+    authMethod === 'NONE';
+
+  const isOAuthPendingAllowed =
+    (integrationMode === 'OFFICIAL_MCP' || authMethod === 'OAUTH2_PKCE' || authMethod === 'OAUTH2') && !effectiveCredential;
 
   let rawApiKey: string;
   let rawApiSecret: string;
@@ -858,42 +1446,119 @@ export async function authorizeWebsiteConnection(params: {
       );
     }
     establishedOnRemote = true;
+  } else if (isSecretOptionalMode) {
+    // Public/authorized feeds or referral listings do not mandate an API secret
+    rawApiKey = effectiveApiKey || 'no_auth_required';
+    rawApiSecret = effectiveCredential || `no_secret_required:${id}`;
+    rawWebhookSecret = params.webhookSecret?.trim() || generateConnectWebhookSecret256();
+    credentialSource = 'PROVIDER_ISSUED';
+  } else if (isOAuthPendingAllowed) {
+    // Register OAuth/MCP connector in AUTHORIZATION_REQUIRED state until OAuth 2.1 PKCE token exchange completes
+    rawApiKey = effectiveApiKey || `${providerProfile.id}_oauth_pending`;
+    rawApiSecret = `no_secret_required:oauth_pending:${id}`;
+    rawWebhookSecret = params.webhookSecret?.trim() || generateConnectWebhookSecret256();
+    credentialSource = 'PROVIDER_ISSUED';
+  } else if (authMethod === 'API_KEY' && effectiveApiKey.length >= 6) {
+    // Single API Key authentication (no separate API secret required!)
+    rawApiKey = effectiveApiKey;
+    rawApiSecret = effectiveCredential || effectiveApiKey;
+    rawWebhookSecret = params.webhookSecret?.trim() || generateConnectWebhookSecret256();
+    credentialSource = 'PROVIDER_ISSUED';
   } else {
-    // Third-party / custom integration: strictly require provider-issued credentials (never fabricate random 3rd-party credentials)
-    if (!params.apiSecret || params.apiSecret.trim().length < 8) {
+    // External API requiring provider-issued credentials (never fabricate random 3rd-party credentials)
+    if (!effectiveCredential || effectiveCredential.length < 8) {
       throw new ConnectDomainError(
         400,
         'PROVIDER_CREDENTIALS_REQUIRED',
-        'Third-party or non-SDK integrations require provider-issued credentials (min 8 chars). Rasviyo never generates random third-party credentials.'
+        `Integration mode ${integrationMode} (${authMethod}) requires valid provider-issued credentials (min 8 chars). Rasviyo never fabricates third-party credentials.`
       );
     }
-    rawApiKey = params.apiKey?.trim() || 'provider_issued_key';
-    rawApiSecret = params.apiSecret.trim();
+    rawApiKey = effectiveApiKey || 'provider_issued_key';
+    rawApiSecret = effectiveCredential;
     rawWebhookSecret = params.webhookSecret?.trim() || generateConnectWebhookSecret256();
     credentialSource = 'PROVIDER_ISSUED';
   }
 
+  // Determine exact capabilities honestly from the selected integration mode & endpoints
+  const hasRestOrders = Boolean(params.customEndpoints?.orders);
+  const hasRestQuote = Boolean(params.customEndpoints?.quote);
+  const modeSupportsCatalog = integrationMode !== 'REFERRAL_ONLY';
+  const modeSupportsLiveQuote =
+    integrationMode === 'NATIVE_SDK' ||
+    integrationMode === 'SHARED_BACKEND' ||
+    integrationMode === 'OFFICIAL_MCP' ||
+    integrationMode === 'WOOCOMMERCE' ||
+    integrationMode === 'SHOPIFY' ||
+    (integrationMode === 'REST_API' && hasRestQuote);
+  const modeSupportsOrders =
+    integrationMode === 'NATIVE_SDK' ||
+    integrationMode === 'SHARED_BACKEND' ||
+    (integrationMode === 'OFFICIAL_MCP' && !isOAuthPendingAllowed) ||
+    integrationMode === 'WOOCOMMERCE' ||
+    (integrationMode === 'REST_API' && hasRestOrders);
+  const modeSupportsTracking =
+    integrationMode === 'NATIVE_SDK' ||
+    integrationMode === 'SHARED_BACKEND' ||
+    (integrationMode === 'OFFICIAL_MCP' && !isOAuthPendingAllowed) ||
+    Boolean(params.customEndpoints?.orderStatus);
+  const modeSupportsWebhooks =
+    integrationMode === 'NATIVE_SDK' ||
+    integrationMode === 'SHARED_BACKEND' ||
+    integrationMode === 'WOOCOMMERCE' ||
+    integrationMode === 'SHOPIFY' ||
+    integrationMode === 'CUSTOM_WEBHOOK';
+
   const defaultCaps: ConnectCapabilities = manifest?.capabilities ?? {
     restaurantSync: true,
     branchSync: true,
-    categorySync: true,
-    itemSync: true,
-    imageSync: true,
-    priceSync: true,
-    variantAddonSync: true,
-    stockSync: true,
-    offerSync: true,
-    hoursSync: true,
-    liveQuote: detectedMode !== 'CUSTOM_AI_MAPPED',
-    orderCreate: detectedMode !== 'CUSTOM_AI_MAPPED',
-    orderCancel: detectedMode !== 'CUSTOM_AI_MAPPED',
-    posIntegration: true,
-    kitchenTvIntegration: true,
-    deliveryTracking: true,
-    webhooks: true,
-    multiTenantFiltering: detectedMode === 'MULTI_TENANT_HUB',
+    categorySync: modeSupportsCatalog,
+    itemSync: modeSupportsCatalog,
+    imageSync: modeSupportsCatalog,
+    priceSync: modeSupportsCatalog,
+    variantAddonSync: integrationMode === 'NATIVE_SDK' || integrationMode === 'SHARED_BACKEND' || integrationMode === 'WOOCOMMERCE' || integrationMode === 'SHOPIFY',
+    stockSync: modeSupportsCatalog,
+    offerSync: modeSupportsCatalog,
+    hoursSync: integrationMode === 'NATIVE_SDK' || integrationMode === 'SHARED_BACKEND',
+    liveQuote: modeSupportsLiveQuote,
+    orderCreate: modeSupportsOrders,
+    orderCancel: integrationMode === 'NATIVE_SDK' || integrationMode === 'SHARED_BACKEND',
+    posIntegration: integrationMode === 'NATIVE_SDK' || integrationMode === 'SHARED_BACKEND',
+    kitchenTvIntegration: integrationMode === 'NATIVE_SDK' || integrationMode === 'SHARED_BACKEND',
+    deliveryTracking: modeSupportsTracking,
+    webhooks: modeSupportsWebhooks,
+    multiTenantFiltering: integrationMode === 'SHARED_BACKEND',
     autoCredentialProvisioning: supportsAutoProvision,
   };
+
+  const activationMode: V4ActivationMode =
+    params.activationMode ??
+    resolveActivationMode({
+      integrationMode,
+      catalogVerified: defaultCaps.itemSync,
+      quoteVerified: defaultCaps.liveQuote,
+      orderVerified: defaultCaps.orderCreate,
+      trackingSupported: defaultCaps.deliveryTracking,
+    }).activationMode;
+
+  const orderingSupported =
+    activationMode === 'FULL_ORDERING_AND_TRACKING' || activationMode === 'CATALOG_AND_ORDERING';
+  const browseOnly = !orderingSupported;
+  const referralUrl = params.referralUrl?.trim() || (browseOnly ? origin : null);
+  const mcpEndpoint: string | null =
+    discoveredMcpEndpoint ?? (integrationMode === 'OFFICIAL_MCP' ? (providerProfile.mcpEndpoint ?? null) : null);
+
+  let initialV4Status: V4ConnectionStatus = 'AUTHORIZATION_REQUIRED';
+  if (isOAuthPendingAllowed) {
+    initialV4Status = providerProfile.id === 'swiggy' ? 'PRODUCTION_APPROVAL_PENDING' : 'AUTHORIZATION_REQUIRED';
+  } else if (establishedOnRemote) {
+    initialV4Status = 'NATIVE_CONNECTOR_AVAILABLE';
+  } else if (integrationMode === 'REFERRAL_ONLY') {
+    initialV4Status = 'ORDERING_NOT_SUPPORTED';
+  } else if (!orderingSupported) {
+    initialV4Status = 'CATALOG_ONLY_CONNECTED';
+  } else {
+    initialV4Status = 'PROVIDER_DETECTED';
+  }
 
   const apiSecretEnc = encryptSecret(rawApiSecret);
   const webhookSecretEnc = encryptSecret(rawWebhookSecret);
@@ -904,32 +1569,31 @@ export async function authorizeWebsiteConnection(params: {
     code,
     name: merchantName,
     logo: merchantName.slice(0, 2).toUpperCase(),
-    description: `Connected via Rasviyo Connect (${detectedMode}, ${credentialSource}) — ${origin}`,
+    description: `Connected via Rasviyo Connect V4 (${providerProfile.providerName} · ${integrationMode} · ${activationMode}) — ${origin}`,
     websiteUrl: origin,
     supportEmail: 'connect@rasviyo.in',
     supportPhone: '+91-0000000000',
-    category: detectedMode === 'MULTI_TENANT_HUB' ? 'RESTAURANT_CHAIN' : 'RESTAURANT_WEBSITE',
+    category:
+      integrationMode === 'OFFICIAL_MCP'
+        ? 'AGGREGATOR_MARKETPLACE'
+        : integrationMode === 'SHARED_BACKEND'
+          ? 'RESTAURANT_CHAIN'
+          : 'RESTAURANT_WEBSITE',
     organization: merchantName,
     ownerName: params.actorId,
-    adapterKey: 'direct_website_v1',
+    adapterKey: integrationMode.toLowerCase(),
     isSandbox: false,
-    authorizationStatus: 'AUTHORIZED',
+    authorizationStatus: isOAuthPendingAllowed ? 'PENDING_AUTHORIZATION' : 'AUTHORIZED',
     status: 'DISCONNECTED',
     enabled: false,
     maintenanceMode: false,
-    orderingModels: ['RESTAURANT_WEBSITE'],
+    orderingModels: orderingSupported ? ['RESTAURANT_WEBSITE'] : ['REFERRAL_EXTERNAL'],
     capabilities: [
       'RESTAURANT_SYNC',
-      'MENU_SYNC',
-      'FOOD_ITEM_SYNC',
-      'PRICE_SYNC',
-      'AVAILABILITY_SYNC',
-      'LOCATION_SYNC',
-      'ORDER_PLACEMENT',
-      'ORDER_CANCELLATION',
-      'PAYMENT_VERIFICATION',
-      'DELIVERY_TRACKING',
-      'SETTLEMENT_RECONCILIATION',
+      ...(modeSupportsCatalog ? (['MENU_SYNC', 'FOOD_ITEM_SYNC', 'PRICE_SYNC', 'AVAILABILITY_SYNC', 'LOCATION_SYNC'] as const) : []),
+      ...(orderingSupported ? (['ORDER_PLACEMENT', 'PAYMENT_VERIFICATION', 'SETTLEMENT_RECONCILIATION'] as const) : []),
+      ...(defaultCaps.orderCancel ? (['ORDER_CANCELLATION'] as const) : []),
+      ...(defaultCaps.deliveryTracking ? (['DELIVERY_TRACKING'] as const) : []),
     ],
     syncScheduleMinutes: params.syncIntervalMinutes ?? 15,
     lastSyncAt: null,
@@ -947,12 +1611,21 @@ export async function authorizeWebsiteConnection(params: {
     id: credId,
     platformId: plat.id,
     keyRef: rawApiKey,
-    label: `${merchantName} (${credentialSource})`,
-    authMethod: 'HMAC_SIGNED',
+    label: `${merchantName} (${authMethod} · ${credentialSource})`,
+    authMethod:
+      authMethod === 'BEARER_TOKEN'
+        ? 'BEARER_TOKEN'
+        : authMethod === 'OAUTH2' || authMethod === 'OAUTH2_PKCE'
+          ? 'OAUTH2_CLIENT_CREDENTIALS'
+          : authMethod === 'API_KEY'
+            ? 'API_KEY'
+            : authMethod === 'NONE'
+              ? 'NONE'
+              : 'HMAC_SIGNED',
     clientId: rawApiKey,
     encryptedApiKey: apiSecretEnc,
     encryptedClientSecret: webhookSecretEnc,
-    maskedPreview: maskSecret(rawApiSecret),
+    maskedPreview: rawApiSecret.startsWith('no_secret_required:') ? 'NONE (Optional)' : maskSecret(rawApiSecret),
     rotatedAt: now,
     status: 'ACTIVE',
   });
@@ -965,7 +1638,7 @@ export async function authorizeWebsiteConnection(params: {
     maskedSecret: maskSecret(rawWebhookSecret),
     verifySignature: true,
     subscribedEvents: ['menu.item.updated', 'menu.price.updated', 'menu.availability.updated', 'order.status.updated', 'order.delivery.updated'],
-    active: true,
+    active: modeSupportsWebhooks,
   });
 
   const locMap: PlatformLocationMapping = {
@@ -980,9 +1653,9 @@ export async function authorizeWebsiteConnection(params: {
     deliveryZoneIds: [],
     externalLocationMap: {},
     deliveryRadiusKm: 12,
-    deliveryAvailable: true,
-    pickupAvailable: true,
-    externalCheckoutAvailable: false,
+    deliveryAvailable: orderingSupported,
+    pickupAvailable: orderingSupported,
+    externalCheckoutAvailable: activationMode === 'EXTERNAL_CHECKOUT' || activationMode === 'REFERRAL_ORDERING',
     updatedAt: now,
   };
   platformDb.locationMappings.set(plat.id, locMap);
@@ -1013,6 +1686,20 @@ export async function authorizeWebsiteConnection(params: {
     },
     connectionMode: detectedMode,
     platformRuntime: params.platformRuntime ?? manifest?.platformType ?? 'node-express',
+    providerId: providerProfile.id,
+    providerName: providerProfile.providerName,
+    integrationMode,
+    authMethod,
+    activationMode,
+    v4Status: initialV4Status,
+    resolutionAction: V4_STATUS_RESOLUTIONS[initialV4Status],
+    orderingSupported,
+    browseOnly,
+    referralUrl,
+    mcpEndpoint,
+    feedUrl: params.feedUrl?.trim() || null,
+    customEndpoints: params.customEndpoints ?? null,
+    customAuthHeaderName: params.customAuthHeaderName?.trim() || null,
     lifecycleState: 'AUTHORIZED',
     published: false,
     tenantFilterIds: params.tenantFilterIds ?? [],
@@ -1027,7 +1714,7 @@ export async function authorizeWebsiteConnection(params: {
     lastRotatedAt: now,
     revokedAt: null,
     apiSecretEnc,
-    apiSecretMasked: maskSecret(rawApiSecret),
+    apiSecretMasked: rawApiSecret.startsWith('no_secret_required:') ? 'NONE' : maskSecret(rawApiSecret),
     webhookSecretEnc,
     webhookSecretMasked: maskSecret(rawWebhookSecret),
     webhookCallbackUrl,
@@ -1047,6 +1734,19 @@ export async function authorizeWebsiteConnection(params: {
     createdAt: now,
     updatedAt: now,
   };
+
+  // Atomically replace any prior connection for the exact same URL + tenant filter only AFTER authorization succeeds
+  const filterKey = (params.tenantFilterIds ?? []).slice().sort().join(',');
+  const existingSameUrl = Array.from(connectStore.websites.values()).find(
+    (w) => w.websiteUrl === origin && (w.tenantFilterIds ?? []).slice().sort().join(',') === filterKey
+  );
+  if (existingSameUrl) {
+    connectStore.websites.delete(existingSameUrl.id);
+    platformDb.platforms.delete(existingSameUrl.platformId);
+    platformDb.credentials.delete(`cred_${existingSameUrl.id}`);
+    platformDb.webhooks.delete(`wh_${existingSameUrl.id}`);
+    platformDb.locationMappings.delete(existingSameUrl.platformId);
+  }
 
   connectStore.websites.set(id, record);
   recordConnectAudit(
@@ -1467,9 +2167,16 @@ export async function syncWebsiteConnection(
 
   try {
     for (const tId of tenantIdsToSync) {
-      const res = await signedWebsiteFetch<ConnectCatalogPayload>(website, 'GET', catalogEndpoint, { tenantId: tId });
-      totalLatency += res.latencyMs;
-      const payload = res.data;
+      let payload: ConnectCatalogPayload;
+      if (isExternalV4AdapterMode(website.integrationMode)) {
+        const tStart = Date.now();
+        payload = await fetchV4AdapterCatalog(buildV4AdapterConfig(website));
+        totalLatency += Math.max(1, Date.now() - tStart);
+      } else {
+        const res = await signedWebsiteFetch<ConnectCatalogPayload>(website, 'GET', catalogEndpoint, { tenantId: tId });
+        totalLatency += res.latencyMs;
+        payload = res.data;
+      }
 
       // 1. Sync categories
       const catIdMap = new Map<string, string>();
@@ -1706,6 +2413,14 @@ export async function syncWebsiteConnection(
     job.recordsProcessed = restaurantsSynced + branchesSynced + categoriesSynced + itemsSynced;
     job.updatedAt = doneAt;
 
+    completeSyncCheckpoint({
+      integrationId: website.id,
+      syncType: options?.syncType === 'FULL' ? 'INITIAL_FULL' : options?.syncType === 'PRICE_STOCK' ? 'PRICE_ONLY' : 'INCREMENTAL',
+      cursorToken: `sync_${Date.now()}`,
+      recordsSynced: job.recordsProcessed,
+      staleThresholdMinutes: Math.max(30, website.syncIntervalMinutes * 4),
+    });
+
     recordConnectAudit(
       options?.actorId ?? 'system',
       'SUPER_ADMIN',
@@ -1748,6 +2463,8 @@ export async function syncWebsiteConnection(
 export async function testWebsiteIntegration(websiteId: string, actorId: string): Promise<{
   websiteId: string;
   passed: boolean;
+  v4Status: V4ConnectionStatus;
+  resolutionAction: string;
   healthCheck: { ok: boolean; latencyMs: number };
   catalogCheck: { ok: boolean; restaurantsFound: number; itemsFound: number; latencyMs: number };
   orderConnectivityCheck: { ok: boolean; endpointsConfigured: boolean; message: string };
@@ -1757,6 +2474,81 @@ export async function testWebsiteIntegration(websiteId: string, actorId: string)
 }> {
   const website = connectStore.websites.get(websiteId);
   if (!website) throw new ConnectDomainError(404, 'WEBSITE_NOT_FOUND', `Website ${websiteId} not found.`);
+
+  // V4 External Adapter Path (Official MCP, WooCommerce, Shopify, REST API, GraphQL, JSON/CSV Feeds, Referral-Only)
+  if (isExternalV4AdapterMode(website.integrationMode)) {
+    const adapterTest = await testV4AdapterConnection(buildV4AdapterConfig(website));
+    const testedAt = new Date().toISOString();
+    const healthOk = adapterTest.ok && adapterTest.readAccessVerified;
+    const catalogOk = website.integrationMode === 'REFERRAL_ONLY' ? adapterTest.ok : adapterTest.catalogVerified;
+    const orderConnectivityOk = !website.orderingSupported ? true : adapterTest.orderConnectivityVerified;
+    const passed = healthOk && catalogOk && orderConnectivityOk;
+    const derivedStatus: V4ConnectionStatus = adapterTest.v4FailureStatus
+      ? adapterTest.v4FailureStatus
+      : passed
+        ? website.orderingSupported
+          ? 'CONNECTED'
+          : website.integrationMode === 'REFERRAL_ONLY'
+            ? 'ORDERING_NOT_SUPPORTED'
+            : 'CATALOG_ONLY_CONNECTED'
+        : 'CONNECTION_TEST_FAILED';
+
+    website.lastTestedAt = testedAt;
+    website.avgLatencyMs = adapterTest.latencyMs;
+    website.v4Status = derivedStatus;
+    website.resolutionAction = V4_STATUS_RESOLUTIONS[derivedStatus] || adapterTest.message;
+    website.verification = {
+      healthVerified: healthOk,
+      catalogVerified: catalogOk,
+      quoteVerified: website.capabilities.liveQuote ? adapterTest.quoteVerified : true,
+      orderConnectivityVerified: orderConnectivityOk,
+      verifiedAt: passed ? testedAt : website.verification.verifiedAt,
+    };
+    if (passed && !website.published) website.lifecycleState = 'TESTED';
+    if (!passed) website.healthScore = Math.max(20, website.healthScore - 15);
+    const platform = platformDb.platforms.get(website.platformId);
+    if (platform && passed) {
+      platform.status = 'CONNECTED';
+      platform.updatedAt = testedAt;
+    }
+    website.updatedAt = testedAt;
+
+    recordConnectAudit(
+      actorId,
+      'SUPER_ADMIN',
+      'CONNECT_WEBSITE_TESTED',
+      `Tested ${website.merchantName} (${website.integrationMode}): passed=${passed}, status=${derivedStatus}, items=${adapterTest.itemsFound}, detail=${adapterTest.message}`,
+      website.id
+    );
+
+    return {
+      websiteId,
+      passed,
+      v4Status: derivedStatus,
+      resolutionAction: website.resolutionAction,
+      healthCheck: { ok: healthOk, latencyMs: adapterTest.latencyMs },
+      catalogCheck: {
+        ok: catalogOk,
+        restaurantsFound: adapterTest.restaurantsFound,
+        itemsFound: adapterTest.itemsFound,
+        latencyMs: adapterTest.latencyMs,
+      },
+      orderConnectivityCheck: {
+        ok: orderConnectivityOk,
+        endpointsConfigured: website.orderingSupported,
+        message: website.orderingSupported
+          ? `Adapter (${website.integrationMode}) order submission verified.`
+          : `Browse/Referral-only mode (${website.activationMode}): ordering disabled by design.`,
+      },
+      catalogCount: Math.max(website.syncedItemsCount, adapterTest.itemsFound),
+      quoteCheck: {
+        tested: adapterTest.quoteVerified,
+        ok: true,
+        message: website.capabilities.liveQuote ? adapterTest.message : `Live pricing optional for ${website.activationMode}.`,
+      },
+      testedAt,
+    };
+  }
 
   const healthEndpoint = website.manifest?.endpoints.health || '/api/rasviyo-connect/health';
   const health = await signedWebsiteFetch<{ ok: boolean }>(website, 'GET', healthEndpoint);
@@ -1813,6 +2605,13 @@ export async function testWebsiteIntegration(websiteId: string, actorId: string)
 
   const passed = Boolean(health.data?.ok) && catalogOk && quoteCheck.ok && orderConnectivityOk;
   const testedAt = new Date().toISOString();
+  const nextStatus: V4ConnectionStatus = passed
+    ? website.orderingSupported
+      ? 'CONNECTED'
+      : 'CATALOG_ONLY_CONNECTED'
+    : 'CONNECTION_TEST_FAILED';
+  website.v4Status = nextStatus;
+  website.resolutionAction = V4_STATUS_RESOLUTIONS[nextStatus];
   website.lastTestedAt = testedAt;
   website.verification = {
     healthVerified: Boolean(health.data?.ok),
@@ -1839,6 +2638,8 @@ export async function testWebsiteIntegration(websiteId: string, actorId: string)
   return {
     websiteId,
     passed,
+    v4Status: nextStatus,
+    resolutionAction: website.resolutionAction,
     healthCheck: { ok: Boolean(health.data?.ok), latencyMs: health.latencyMs },
     catalogCheck: { ok: catalogOk, restaurantsFound, itemsFound, latencyMs: liveCatalog.latencyMs },
     orderConnectivityCheck,
@@ -1849,9 +2650,9 @@ export async function testWebsiteIntegration(websiteId: string, actorId: string)
 }
 
 /**
- * Step 6 of Wizard: Publish (or Pause) connected restaurant website live on Rasviyo.
- * Enforces Requirement 40: NEVER mark an integration as connected/published until actual
- * catalog access and applicable order connectivity have been verified.
+ * Step 6 of Wizard: Capability-based Partial or Full Activation (Section 8).
+ * Allows catalog-only / referral-only / browse-only activation once read access is verified,
+ * while strictly requiring order verification before activating integrated ordering.
  */
 export function setWebsitePublished(websiteId: string, published: boolean, actorId: string): ConnectWebsiteRecord {
   const website = connectStore.websites.get(websiteId);
@@ -1860,12 +2661,19 @@ export function setWebsitePublished(websiteId: string, published: boolean, actor
     if (website.credentialStatus === 'REVOKED') {
       throw new ConnectDomainError(409, 'CREDENTIALS_REVOKED', 'Cannot activate a website with revoked credentials.');
     }
-    if (!website.verification.healthVerified || !website.verification.catalogVerified || !website.verification.orderConnectivityVerified) {
+    const requiresCatalog = website.activationMode !== 'REFERRAL_ORDERING' && website.activationMode !== 'RESTAURANT_INFO_ONLY';
+    const requiresOrdering = website.orderingSupported;
+    const verificationOk =
+      website.verification.healthVerified &&
+      (!requiresCatalog || website.verification.catalogVerified) &&
+      (!requiresOrdering || website.verification.orderConnectivityVerified);
+
+    if (!verificationOk) {
       throw new ConnectDomainError(
         422,
         'VERIFICATION_REQUIRED',
         'Cannot mark integration as connected/active until live catalog access and applicable order connectivity have passed Test Connection.',
-        { verification: website.verification }
+        { verification: website.verification, activationMode: website.activationMode }
       );
     }
   }
@@ -1873,6 +2681,14 @@ export function setWebsitePublished(websiteId: string, published: boolean, actor
   const now = new Date().toISOString();
   website.published = published;
   website.lifecycleState = published ? 'PUBLISHED' : 'PAUSED';
+  website.v4Status = !published
+    ? 'DISCONNECTED'
+    : website.orderingSupported
+      ? 'CONNECTED'
+      : website.activationMode === 'REFERRAL_ORDERING'
+        ? 'ORDERING_NOT_SUPPORTED'
+        : 'CATALOG_ONLY_CONNECTED';
+  website.resolutionAction = V4_STATUS_RESOLUTIONS[website.v4Status];
   website.publishedAt = published ? now : website.publishedAt;
   website.updatedAt = now;
   if (platform) {
@@ -1880,21 +2696,56 @@ export function setWebsitePublished(websiteId: string, published: boolean, actor
     platform.status = published ? 'CONNECTED' : 'DISCONNECTED';
     platform.updatedAt = now;
   }
-  recordConnectAudit(actorId, 'SUPER_ADMIN', published ? 'CONNECT_WEBSITE_PUBLISHED' : 'CONNECT_WEBSITE_PAUSED', `${published ? 'Published' : 'Paused'} ${website.merchantName} on Rasviyo`, website.id);
+  recordConnectAudit(
+    actorId,
+    'SUPER_ADMIN',
+    published ? 'CONNECT_WEBSITE_PUBLISHED' : 'CONNECT_WEBSITE_PAUSED',
+    `${published ? 'Published' : 'Paused'} ${website.merchantName} (${website.activationMode}) on Rasviyo`,
+    website.id
+  );
   return website;
+}
+
+/** Permanently remove a disconnected/test website integration and its synced offers. */
+export function deleteWebsiteConnection(websiteId: string, actorId: string): { deleted: boolean; websiteId: string } {
+  const website = connectStore.websites.get(websiteId);
+  if (!website) throw new ConnectDomainError(404, 'WEBSITE_NOT_FOUND', `Website ${websiteId} not found.`);
+  connectStore.websites.delete(websiteId);
+  platformDb.platforms.delete(website.platformId);
+  platformDb.credentials.delete(`cred_${websiteId}`);
+  platformDb.webhooks.delete(`wh_${websiteId}`);
+  platformDb.locationMappings.delete(website.platformId);
+  for (const [k, v] of connectStore.itemExtras.entries()) {
+    if (v.websiteId === websiteId) {
+      connectStore.itemExtras.delete(k);
+      platformDb.foodOffers.delete(v.offerId);
+    }
+  }
+  for (const [k, v] of connectStore.branchExtras.entries()) {
+    if (v.websiteId === websiteId) connectStore.branchExtras.delete(k);
+  }
+  recordConnectAudit(actorId, 'SUPER_ADMIN', 'CONNECT_WEBSITE_REMOVED', `Removed website connection ${website.merchantName} (${website.websiteUrl})`, websiteId);
+  return { deleted: true, websiteId };
 }
 
 /**
  * Unified Customer Catalog API for Rasviyo Mobile App & Customer Website (Requirements 17-20).
  */
 export function queryUnifiedConnectCatalog(filters: {
+  countryCode?: string;
+  stateName?: string;
+  districtName?: string;
   pinCode?: string;
   cityId?: string;
   cityName?: string;
+  localityName?: string;
   search?: string;
   category?: string;
   dietLabel?: string;
   websiteId?: string;
+  providerId?: string;
+  integrationMode?: V4IntegrationMode;
+  orderingSupported?: boolean;
   onlyAvailable?: boolean;
   includeUnpublished?: boolean;
   page?: number;
@@ -1923,42 +2774,65 @@ export function queryUnifiedConnectCatalog(filters: {
     const branchExtra = branch ? connectStore.branchExtras.get(branch.id) : null;
     if (!offer || !food || !branch || !master || !website) continue;
 
+    if (filters.providerId && website.providerId !== filters.providerId) continue;
+    if (filters.integrationMode && website.integrationMode !== filters.integrationMode) continue;
+    if (typeof filters.orderingSupported === 'boolean' && website.orderingSupported !== filters.orderingSupported) continue;
     if (filters.onlyAvailable && (!offer.available || !branch.isOpen)) continue;
     if (filters.pinCode) {
       const pins = branchExtra?.serviceablePinCodes ?? [branch.pinCode];
       if (!pins.includes(filters.pinCode)) continue;
     }
+
+    const country = platformDb.countries.get(branch.countryId);
+    const state = platformDb.states.get(branch.stateId);
+    const district = platformDb.districts.get(branch.districtId);
+    const city = platformDb.cities.get(branch.cityId);
+    const locality = platformDb.localities.get(branch.localityId);
+
+    if (filters.countryCode && (!country || country.code.toLowerCase() !== filters.countryCode.toLowerCase())) continue;
+    if (filters.stateName && (!state || state.name.toLowerCase() !== filters.stateName.toLowerCase())) continue;
+    if (filters.districtName && (!district || district.name.toLowerCase() !== filters.districtName.toLowerCase())) continue;
     if (filters.cityId && branch.cityId !== filters.cityId) continue;
-    if (filters.cityName) {
-      const city = platformDb.cities.get(branch.cityId);
-      if (!city || city.name.toLowerCase() !== filters.cityName.toLowerCase()) continue;
-    }
+    if (filters.cityName && (!city || city.name.toLowerCase() !== filters.cityName.toLowerCase())) continue;
+    if (filters.localityName && (!locality || !locality.name.toLowerCase().includes(filters.localityName.toLowerCase()))) continue;
     if (filters.category && extra.categoryName.toLowerCase() !== filters.category.toLowerCase()) continue;
     if (filters.dietLabel && food.dietLabel !== filters.dietLabel) continue;
     if (needle) {
-      const hay = `${food.name} ${food.description} ${extra.categoryName} ${master.name} ${website.merchantName}`.toLowerCase();
+      const hay = `${food.name} ${food.description} ${extra.categoryName} ${master.name} ${website.merchantName} ${website.providerName}`.toLowerCase();
       if (!hay.includes(needle)) continue;
     }
 
-    const city = platformDb.cities.get(branch.cityId);
-    const state = platformDb.states.get(branch.stateId);
     items.push({
       offerId: offer.id,
       foodItemId: food.id,
       websiteId: website.id,
       websiteName: website.merchantName,
       websiteUrl: website.websiteUrl,
+      providerId: website.providerId,
+      providerName: website.providerName,
+      integrationMode: website.integrationMode,
+      activationMode: website.activationMode,
+      v4Status: website.v4Status,
+      orderingSupported: website.orderingSupported,
+      browseOnly: website.browseOnly,
+      referralUrl: website.referralUrl,
       connectionMode: website.connectionMode,
       tenantId: extra.tenantId,
+      externalRestaurantId: extra.externalRestaurantId,
+      externalBranchId: extra.externalBranchId,
+      externalItemId: extra.externalItemId,
       restaurantId: master.id,
       restaurantName: master.name,
       branchId: branch.id,
       branchName: branch.branchName,
       branchIsOpen: branch.isOpen,
       openingHours: branchExtra?.openingHours ?? [],
+      countryCode: country?.code ?? 'IN',
+      stateName: state?.name ?? '',
+      districtName: district?.name ?? '',
       cityId: branch.cityId,
       cityName: city?.name ?? '',
-      stateName: state?.name ?? '',
+      localityName: locality?.name ?? '',
       pinCode: branch.pinCode,
       serviceablePinCodes: branchExtra?.serviceablePinCodes ?? [branch.pinCode],
       categoryName: extra.categoryName,
@@ -2062,31 +2936,56 @@ export async function createConnectOrder(params: {
   if (!website || !website.published) {
     throw new ConnectDomainError(422, 'WEBSITE_NOT_PUBLISHED', 'This restaurant website is not currently published for orders on Rasviyo.');
   }
+  if (!website.orderingSupported || website.browseOnly) {
+    throw new ConnectDomainError(
+      422,
+      'ORDERING_NOT_SUPPORTED',
+      `${website.merchantName} is connected in ${website.activationMode} (browse/referral-only) mode and does not support direct Rasviyo order submission.`,
+      {
+        browseOnly: true,
+        activationMode: website.activationMode,
+        integrationMode: website.integrationMode,
+        referralUrl: website.referralUrl || website.websiteUrl,
+      }
+    );
+  }
   const platform = platformDb.platforms.get(website.platformId)!;
   const firstOffer = resolvedLines[0].offer;
   const branch = platformDb.restaurantBranches.get(firstOffer.branchId)!;
   const master = platformDb.restaurantMasters.get(firstOffer.restaurantMasterId)!;
 
-  const quoteEndpoint = website.manifest?.endpoints.quote || '/api/rasviyo-connect/quote';
-  const quoteRes = await signedWebsiteFetch<ConnectQuoteResponse>(website, 'POST', quoteEndpoint, {
-    tenantId: resolvedLines[0].extra.tenantId,
-    body: {
-      tenantId: resolvedLines[0].extra.tenantId,
-      externalRestaurantId: resolvedLines[0].extra.externalRestaurantId,
-      externalBranchId: resolvedLines[0].extra.externalBranchId,
+  let quote: ConnectQuoteResponse;
+  if (isExternalV4AdapterMode(website.integrationMode)) {
+    quote = await fetchV4AdapterQuote(buildV4AdapterConfig(website), {
       pinCode: params.pinCode,
       fulfillmentMode: params.fulfillmentMode,
       items: resolvedLines.map((r) => ({
         externalItemId: r.extra.externalItemId,
         quantity: r.line.quantity,
         expectedUnitPriceMinor: r.line.expectedUnitPriceMinor ?? r.offer.discountedPriceMinor,
-        variantIds: r.line.variantIds,
-        addonIds: r.line.addonIds,
       })),
-    },
-  });
-
-  const quote = quoteRes.data;
+    });
+  } else {
+    const quoteEndpoint = website.manifest?.endpoints.quote || '/api/rasviyo-connect/quote';
+    const quoteRes = await signedWebsiteFetch<ConnectQuoteResponse>(website, 'POST', quoteEndpoint, {
+      tenantId: resolvedLines[0].extra.tenantId,
+      body: {
+        tenantId: resolvedLines[0].extra.tenantId,
+        externalRestaurantId: resolvedLines[0].extra.externalRestaurantId,
+        externalBranchId: resolvedLines[0].extra.externalBranchId,
+        pinCode: params.pinCode,
+        fulfillmentMode: params.fulfillmentMode,
+        items: resolvedLines.map((r) => ({
+          externalItemId: r.extra.externalItemId,
+          quantity: r.line.quantity,
+          expectedUnitPriceMinor: r.line.expectedUnitPriceMinor ?? r.offer.discountedPriceMinor,
+          variantIds: r.line.variantIds,
+          addonIds: r.line.addonIds,
+        })),
+      },
+    });
+    quote = quoteRes.data;
+  }
   if (!quote.serviceable) {
     throw new ConnectDomainError(422, 'LOCATION_UNSERVICEABLE', quote.reason || `Delivery to PIN ${params.pinCode} is not supported by ${master.name}.`);
   }
@@ -2266,39 +3165,165 @@ export async function createConnectOrder(params: {
     notes: params.notes,
   };
 
+  const lc = initOrderLifecycle({
+    orderId: order.id,
+    tenantId: website.tenantId,
+    integrationId: website.id,
+    branchId: branch.id,
+    actorId: params.customerId,
+    initialState: 'CREATED',
+  });
+  transitionEnterpriseOrderState({
+    orderId: order.id,
+    toState: 'PAYMENT_AUTHORIZED',
+    actorId: params.customerId,
+    actorRole: 'CUSTOMER',
+    note: `Payment verified (${params.paymentMethod})`,
+  });
+  transitionEnterpriseOrderState({
+    orderId: order.id,
+    toState: 'FORWARDING',
+    actorId: 'rasviyo_connect',
+    actorRole: 'SYSTEM',
+    note: `Forwarding to ${website.merchantName} (source=RASVIYO)`,
+  });
+  appendOutboxEvent({
+    aggregateType: 'ORDER',
+    aggregateId: order.id,
+    eventType: 'ORDER_FORWARD_DISPATCHED',
+    idempotencyKey: `obx_ord_${idemKey}`,
+    payload: { orderId: order.id, websiteId: website.id, branchId: branch.id, totalMinor: order.totalMinor },
+  });
+
   try {
-    const ext = await signedWebsiteFetch<ConnectOrderResponse>(website, 'POST', ordersEndpoint, {
-      tenantId: resolvedLines[0].extra.tenantId,
-      idempotencyKey: idemKey,
-      body: orderBody,
-    });
+    let extData: ConnectOrderResponse;
+    let extLatencyMs = 0;
+    if (isExternalV4AdapterMode(website.integrationMode)) {
+      const tStart = Date.now();
+      extData = await submitV4AdapterOrder(buildV4AdapterConfig(website), {
+        idempotencyKey: idemKey,
+        rasviyoOrderId: order.id,
+        rasviyoPublicRef: order.publicRef,
+        pinCode: params.pinCode,
+        fulfillmentMode: params.fulfillmentMode,
+        paymentMethod: params.paymentMethod,
+        paymentVerified,
+        paymentReference: params.paymentReference,
+        customer: {
+          name: params.customerName,
+          phone: params.customerPhone,
+          addressLine: params.addressLine,
+        },
+        expectedTotalMinor: quote.totalMinor,
+        items: resolvedLines.map((r) => ({
+          externalItemId: r.extra.externalItemId,
+          name: r.food.name,
+          quantity: r.line.quantity,
+          unitPriceMinor: r.offer.discountedPriceMinor,
+        })),
+        notes: params.notes,
+      });
+      extLatencyMs = Math.max(1, Date.now() - tStart);
+    } else {
+      const ext = await signedWebsiteFetch<ConnectOrderResponse>(website, 'POST', ordersEndpoint, {
+        tenantId: resolvedLines[0].extra.tenantId,
+        idempotencyKey: idemKey,
+        body: orderBody,
+      });
+      extData = ext.data;
+      extLatencyMs = ext.latencyMs;
+    }
     const ts = new Date().toISOString();
-    order.externalOrderId = ext.data.externalOrderId;
-    order.externalStatus = ext.data.status;
-    order.status = ext.data.status as NormalizedOrderStatus;
+    order.externalOrderId = extData.externalOrderId;
+    order.externalStatus = extData.status;
+    order.status = extData.status as NormalizedOrderStatus;
     order.updatedAt = ts;
     order.events.push({
       id: `uev_${crypto.randomBytes(4).toString('hex')}`,
       status: order.status,
-      externalStatus: ext.data.status,
-      note: `Routed to ${website.merchantName} (Ext: ${ext.data.externalOrderId}, POS: ${ext.data.posTicketId ?? 'N/A'}, KDS: ${ext.data.kdsTicketId ?? 'N/A'})`,
+      externalStatus: extData.status,
+      note: `Routed to ${website.merchantName} via ${website.integrationMode} (Ext: ${extData.externalOrderId}, POS: ${extData.posTicketId ?? 'N/A'}, KDS: ${extData.kdsTicketId ?? 'N/A'})`,
       actor: 'rasviyo_connect',
       createdAt: ts,
     });
-    connectMeta.externalOrderId = ext.data.externalOrderId;
-    connectMeta.posTicketId = ext.data.posTicketId ?? null;
-    connectMeta.kdsTicketId = ext.data.kdsTicketId ?? null;
+    connectMeta.externalOrderId = extData.externalOrderId;
+    connectMeta.posTicketId = extData.posTicketId ?? null;
+    connectMeta.kdsTicketId = extData.kdsTicketId ?? null;
     connectMeta.updatedAt = ts;
+    lc.externalOrderId = extData.externalOrderId;
+    lc.posTicketId = extData.posTicketId ?? null;
+    lc.kdsTicketId = extData.kdsTicketId ?? null;
+    transitionEnterpriseOrderState({
+      orderId: order.id,
+      toState: mapExternalProviderStatusToEnterpriseState(extData.status),
+      actorId: 'rasviyo_connect',
+      actorRole: 'SYSTEM',
+      externalStatus: extData.status,
+      note: `Forwarded cleanly (Ext=${extData.externalOrderId}, POS=${extData.posTicketId ?? 'N/A'}, KDS=${extData.kdsTicketId ?? 'N/A'})`,
+    });
+    recordOrderForwardingAttempt({
+      orderId: order.id,
+      integrationId: website.id,
+      idempotencyKey: idemKey,
+      attemptNumber: 1,
+      status: 'SUCCEEDED',
+      httpStatus: 201,
+      latencyMs: extLatencyMs,
+      errorCode: null,
+      errorMessage: null,
+      nextRetryAt: null,
+    });
+    upsertExternalEntityMapping({
+      connectorId: website.id,
+      tenantId: website.tenantId,
+      branchId: branch.id,
+      entityType: 'ORDER',
+      externalEntityId: extData.externalOrderId,
+      internalEntityId: order.id,
+    });
     website.totalOrdersRouted += 1;
-    recordPlatformCallResult(platform, true, ext.latencyMs);
+    recordPlatformCallResult(platform, true, extLatencyMs);
   } catch (err) {
     const ts = new Date().toISOString();
     const errMsg = (err as Error).message;
     order.externalStatus = 'SUBMISSION_FAILED';
+    transitionEnterpriseOrderState({
+      orderId: order.id,
+      toState: 'FORWARDING_FAILED',
+      actorId: 'rasviyo_connect',
+      actorRole: 'SYSTEM',
+      note: `Forwarding failed: ${errMsg}`,
+    });
+    recordOrderForwardingAttempt({
+      orderId: order.id,
+      integrationId: website.id,
+      idempotencyKey: idemKey,
+      attemptNumber: 1,
+      status: 'FAILED',
+      httpStatus: 502,
+      latencyMs: null,
+      errorCode: 'FORWARDING_FAILED',
+      errorMessage: errMsg,
+      nextRetryAt: new Date(Date.now() + 30_000).toISOString(),
+    });
     if (order.paymentState === 'CAPTURED') {
       order.paymentState = 'REFUNDED';
       order.refundedMinor = order.totalMinor;
       order.status = 'REFUNDED';
+      transitionEnterpriseOrderState({
+        orderId: order.id,
+        toState: 'REFUND_PENDING',
+        actorId: 'recovery_engine',
+        actorRole: 'SYSTEM',
+        note: 'Initiating automatic refund after forwarding failure',
+      });
+      transitionEnterpriseOrderState({
+        orderId: order.id,
+        toState: 'REFUNDED',
+        actorId: 'recovery_engine',
+        actorRole: 'SYSTEM',
+        note: 'Automatic refund completed',
+      });
     } else {
       order.status = 'FAILED';
     }
@@ -2572,7 +3597,130 @@ export function getConnectAnalyticsReport() {
       SDK_STANDARD: websites.filter((w) => w.connectionMode === 'SDK_STANDARD').length,
       CUSTOM_AI_MAPPED: websites.filter((w) => w.connectionMode === 'CUSTOM_AI_MAPPED').length,
     },
+    byV4Mode: websites.reduce<Record<string, number>>((acc, w) => {
+      acc[w.integrationMode] = (acc[w.integrationMode] ?? 0) + 1;
+      return acc;
+    }, {}),
+    byProvider: websites.reduce<Record<string, number>>((acc, w) => {
+      acc[w.providerName] = (acc[w.providerName] ?? 0) + 1;
+      return acc;
+    }, {}),
+    byActivationMode: websites.reduce<Record<string, number>>((acc, w) => {
+      acc[w.activationMode] = (acc[w.activationMode] ?? 0) + 1;
+      return acc;
+    }, {}),
     recentSyncJobs: Array.from(connectStore.syncQueue.values()).slice(-20).reverse(),
     recentAudits: connectStore.auditLog.slice(0, 30),
+  };
+}
+
+/**
+ * V4 Super Admin Operational Telemetry (Section 13):
+ * Integration Errors, Health Monitoring, Order Routing, Webhook Monitoring, API Usage, Credentials, Audit History.
+ */
+export function getConnectOperationalTelemetry() {
+  const websites = Array.from(connectStore.websites.values());
+  const platformIds = new Set(websites.map((w) => w.platformId));
+
+  const integrationErrors = Array.from(platformDb.errors.values())
+    .filter((e) => platformIds.has(e.platformId))
+    .slice(-50)
+    .reverse();
+
+  const webhooks = websites.map((w) => {
+    const wh = platformDb.webhooks.get(`wh_${w.id}`);
+    return {
+      websiteId: w.id,
+      merchantName: w.merchantName,
+      integrationMode: w.integrationMode,
+      webhookUrl: w.webhookCallbackUrl,
+      active: Boolean(wh?.active),
+      verifySignature: Boolean(wh?.verifySignature ?? true),
+      maskedSecret: w.webhookSecretMasked,
+      subscribedEvents: wh?.subscribedEvents ?? [],
+    };
+  });
+
+  const apiUsage = websites.map((w) => {
+    const p = platformDb.platforms.get(w.platformId);
+    return {
+      websiteId: w.id,
+      merchantName: w.merchantName,
+      providerName: w.providerName,
+      integrationMode: w.integrationMode,
+      rateLimitPerMinute: w.rateLimitPerMinute,
+      totalApiRequests: p?.totalApiRequests ?? 0,
+      successfulApiRequests: p?.successfulApiRequests ?? 0,
+      failedApiRequests: p?.failedApiRequests ?? w.failedRequestsCount,
+      avgLatencyMs: p?.avgLatencyMs ?? w.avgLatencyMs,
+      healthScore: w.healthScore,
+      v4Status: w.v4Status,
+    };
+  });
+
+  const orderRouting = Array.from(connectStore.orderMetaByOrderId.values())
+    .slice(-40)
+    .reverse()
+    .map((m) => {
+      const ord = platformDb.universalOrders.get(m.universalOrderId);
+      const site = connectStore.websites.get(m.websiteId);
+      return {
+        universalOrderId: m.universalOrderId,
+        publicRef: ord?.publicRef ?? null,
+        websiteId: m.websiteId,
+        merchantName: site?.merchantName ?? 'Unknown',
+        providerName: site?.providerName ?? 'Unknown',
+        integrationMode: site?.integrationMode ?? 'NATIVE_SDK',
+        externalOrderId: m.externalOrderId,
+        posTicketId: m.posTicketId,
+        kdsTicketId: m.kdsTicketId,
+        status: ord?.status ?? 'UNKNOWN',
+        totalMinor: ord?.totalMinor ?? 0,
+        createdAt: m.createdAt,
+      };
+    });
+
+  const credentials = websites.map((w) => ({
+    websiteId: w.id,
+    merchantName: w.merchantName,
+    providerName: w.providerName,
+    authMethod: w.authMethod,
+    apiKey: w.apiKey,
+    apiSecretMasked: w.apiSecretMasked,
+    webhookSecretMasked: w.webhookSecretMasked,
+    credentialSource: w.credentialSource,
+    credentialStatus: w.credentialStatus,
+    encryptionAlgorithm: w.encryptionAlgorithm,
+    keyVersion: w.keyVersion,
+    establishedOnRemote: w.establishedOnRemote,
+    lastRotatedAt: w.lastRotatedAt,
+    revokedAt: w.revokedAt,
+  }));
+
+  return {
+    providerCount: PROVIDER_REGISTRY.length,
+    scaleTarget: '100+ independent restaurant website connections',
+    health: websites.map((w) => ({
+      websiteId: w.id,
+      merchantName: w.merchantName,
+      websiteUrl: w.websiteUrl,
+      providerName: w.providerName,
+      integrationMode: w.integrationMode,
+      activationMode: w.activationMode,
+      v4Status: w.v4Status,
+      resolutionAction: w.resolutionAction,
+      published: w.published,
+      orderingSupported: w.orderingSupported,
+      healthScore: w.healthScore,
+      avgLatencyMs: w.avgLatencyMs,
+      lastSyncedAt: w.lastSyncedAt,
+      lastTestedAt: w.lastTestedAt,
+    })),
+    integrationErrors,
+    webhooks,
+    apiUsage,
+    orderRouting,
+    credentials,
+    recentAudits: connectStore.auditLog.slice(0, 50),
   };
 }

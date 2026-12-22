@@ -10,6 +10,7 @@ import {
   type ConnectQuoteRequest,
 } from '../../../packages/rasviyo-connect-sdk/src/index.js';
 import { db } from '../store/db.js';
+import { getKhanaKhajanaMarketplaceSettings } from '../domain/enterpriseConnectEngine.js';
 import type { Order, OrderState } from '../types.js';
 
 /**
@@ -94,9 +95,20 @@ const khanaKhajanaHandler = createRasviyoConnectHandler({
     })),
   getCatalog: async ({ tenantId }): Promise<ConnectCatalogPayload> => {
     const now = new Date().toISOString();
-    const outlets = Array.from(db.outlets.values()).filter((o) => (!tenantId ? true : o.id === tenantId));
+    const outlets = Array.from(db.outlets.values()).filter((o) => {
+      if (tenantId && o.id !== tenantId) return false;
+      const mkt = getKhanaKhajanaMarketplaceSettings(o.id);
+      return mkt.marketplaceEnabled && mkt.publishRestaurantProfile;
+    });
     const outletIds = new Set(outlets.map((o) => o.id));
-    const items = Array.from(db.menuItems.values()).filter((i) => outletIds.has(i.outletId));
+    const items = Array.from(db.menuItems.values()).filter((i) => {
+      if (!outletIds.has(i.outletId)) return false;
+      const mkt = getKhanaKhajanaMarketplaceSettings(i.outletId);
+      if (!mkt.publishFoodCategories) return false;
+      if (mkt.selectedCategoryIds.length > 0 && !mkt.selectedCategoryIds.includes(i.categoryId)) return false;
+      if (mkt.selectedItemIds.length > 0 && !mkt.selectedItemIds.includes(i.id)) return false;
+      return true;
+    });
 
     const categoryMap = new Map<string, { externalCategoryId: string; name: string; sortOrder: number; active: boolean }>();
     let sortIdx = 1;
@@ -113,13 +125,14 @@ const khanaKhajanaHandler = createRasviyoConnectHandler({
 
     const restaurants = outlets.map((o) => {
       const geo = DEFAULT_PIN_BY_CITY[o.city] ?? { pinCode: '474002', stateName: 'Madhya Pradesh', lat: 26.2183, lng: 78.1828 };
+      const mkt = getKhanaKhajanaMarketplaceSettings(o.id);
       return {
         tenantId: o.id,
         externalRestaurantId: o.restaurantId || o.id,
         name: o.name,
         slug: o.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''),
-        logoUrl: o.image,
-        bannerUrl: o.image,
+        logoUrl: mkt.syncFoodImages ? o.image : undefined,
+        bannerUrl: mkt.syncFoodImages ? o.image : undefined,
         cuisines: o.cuisines,
         pureVeg: o.pureVeg,
         rating: o.rating ?? 4.5,
@@ -138,7 +151,7 @@ const khanaKhajanaHandler = createRasviyoConnectHandler({
             serviceablePinCodes: [geo.pinCode],
             lat: geo.lat,
             lng: geo.lng,
-            isOpen: o.isOpen,
+            isOpen: o.isOpen && mkt.deliveryAvailable,
             deliveryRadiusKm: 10,
             avgPrepMinutes: o.eta.minMinutes,
             deliveryFeeMinor: o.deliveryFeeMinor,
@@ -159,14 +172,19 @@ const khanaKhajanaHandler = createRasviyoConnectHandler({
 
     const connectItems = items.map((item) => {
       const outlet = db.outlets.get(item.outletId);
-      const addons = item.modifierGroups.flatMap((g) =>
-        g.options.map((opt) => ({
-          id: opt.id,
-          name: opt.label,
-          priceMinor: opt.priceDeltaMinor,
-          available: opt.available,
-        }))
-      );
+      const mkt = getKhanaKhajanaMarketplaceSettings(item.outletId);
+      const effectivePriceMinor =
+        mkt.priceOverridesMinor[item.id] !== undefined ? mkt.priceOverridesMinor[item.id] : item.priceMinor;
+      const addons = mkt.syncVariantsAddons
+        ? item.modifierGroups.flatMap((g) =>
+            g.options.map((opt) => ({
+              id: opt.id,
+              name: opt.label,
+              priceMinor: opt.priceDeltaMinor,
+              available: opt.available,
+            }))
+          )
+        : [];
       return {
         tenantId: item.outletId,
         externalItemId: item.id,
@@ -177,18 +195,20 @@ const khanaKhajanaHandler = createRasviyoConnectHandler({
         name: item.name,
         description: item.description,
         dietLabel: item.dietLabel,
-        imageUrl: item.image,
-        basePriceMinor: item.priceMinor,
-        discountedPriceMinor: item.priceMinor,
+        imageUrl: mkt.syncFoodImages ? item.image : '',
+        basePriceMinor: mkt.syncMenuPrices ? effectivePriceMinor : item.priceMinor,
+        discountedPriceMinor: mkt.syncMenuPrices ? effectivePriceMinor : item.priceMinor,
         taxBps: 500,
-        available: item.available,
-        stockCount: item.available ? 50 : 0,
-        variants: item.variants.map((v) => ({
-          id: v.id,
-          name: v.label,
-          priceDeltaMinor: v.priceDeltaMinor,
-          available: v.available,
-        })),
+        available: mkt.syncStockAvailability ? item.available : true,
+        stockCount: mkt.syncStockAvailability ? (item.available ? 50 : 0) : 50,
+        variants: mkt.syncVariantsAddons
+          ? item.variants.map((v) => ({
+              id: v.id,
+              name: v.label,
+              priceDeltaMinor: v.priceDeltaMinor,
+              available: v.available,
+            }))
+          : [],
         addons,
         offerText: outlet?.offerBadge,
         prepMinutes: outlet?.eta.minMinutes ?? 18,
@@ -218,10 +238,15 @@ const khanaKhajanaHandler = createRasviyoConnectHandler({
   },
   getQuote: async (req: ConnectQuoteRequest) => {
     const outlet = db.outlets.get(req.externalBranchId) ?? Array.from(db.outlets.values())[0];
+    const mkt = outlet ? getKhanaKhajanaMarketplaceSettings(outlet.id) : null;
+    const deliveryBlocked = Boolean(mkt && req.fulfillmentMode === 'DELIVERY' && !mkt.deliveryAvailable);
+    const ordersBlocked = Boolean(mkt && (!mkt.marketplaceEnabled || !mkt.acceptRasviyoOrders));
     const items = req.items.map((line) => {
       const m = db.menuItems.get(line.externalItemId);
-      const unitPriceMinor = m ? m.priceMinor : line.expectedUnitPriceMinor ?? 0;
-      const available = Boolean(m && m.available && outlet?.isOpen);
+      const overridePrice = m && mkt ? mkt.priceOverridesMinor[m.id] : undefined;
+      const unitPriceMinor =
+        overridePrice !== undefined ? overridePrice : m ? m.priceMinor : line.expectedUnitPriceMinor ?? 0;
+      const available = Boolean(m && m.available && outlet?.isOpen && !ordersBlocked);
       return {
         externalItemId: line.externalItemId,
         name: m?.name ?? line.externalItemId,
@@ -238,8 +263,14 @@ const khanaKhajanaHandler = createRasviyoConnectHandler({
     const deliveryFeeMinor = req.fulfillmentMode === 'PICKUP' ? 0 : (outlet?.deliveryFeeMinor ?? 2500);
     const taxMinor = Math.round(((foodSubtotalMinor + packagingMinor) * 500) / 10000);
     return {
-      serviceable: Boolean(outlet && outlet.isOpen),
-      reason: outlet && !outlet.isOpen ? 'Outlet is currently closed' : undefined,
+      serviceable: Boolean(outlet && outlet.isOpen && !deliveryBlocked && !ordersBlocked),
+      reason: ordersBlocked
+        ? 'Outlet is not accepting Rasviyo marketplace orders'
+        : deliveryBlocked
+          ? 'Delivery is disabled in Khana Khajana Rasviyo Marketplace settings'
+          : outlet && !outlet.isOpen
+            ? 'Outlet is currently closed'
+            : undefined,
       currency: 'INR',
       items,
       foodSubtotalMinor,
@@ -255,14 +286,25 @@ const khanaKhajanaHandler = createRasviyoConnectHandler({
   },
   createOrder: async (req: ConnectOrderRequest): Promise<ConnectOrderResponse> => {
     const outlet = db.outlets.get(req.externalBranchId) ?? Array.from(db.outlets.values())[0];
+    const mkt = outlet ? getKhanaKhajanaMarketplaceSettings(outlet.id) : null;
+    if (mkt && (!mkt.marketplaceEnabled || !mkt.acceptRasviyoOrders)) {
+      const err = new Error('This Khana Khajana branch has disabled Rasviyo order acceptance.') as Error & {
+        statusCode?: number;
+        code?: string;
+      };
+      err.statusCode = 409;
+      err.code = 'MARKETPLACE_ORDERS_DISABLED';
+      throw err;
+    }
     const now = new Date().toISOString();
     const orderId = `kk_ord_${crypto.randomBytes(4).toString('hex')}`;
-    const posTicketId = `KK-POS-${Math.floor(1000 + Math.random() * 9000)}`;
-    const kdsTicketId = `KK-KDS-${Math.floor(100 + Math.random() * 900)}`;
+    const posTicketId = !mkt || mkt.forwardToPos ? `KK-POS-${Math.floor(1000 + Math.random() * 9000)}` : undefined;
+    const kdsTicketId = !mkt || mkt.forwardToKitchenTv ? `KK-KDS-${Math.floor(100 + Math.random() * 900)}` : undefined;
 
     const lines = req.items.map((i, idx) => {
       const m = db.menuItems.get(i.externalItemId);
-      const unitPriceMinor = m ? m.priceMinor : i.unitPriceMinor;
+      const overridePrice = m && mkt ? mkt.priceOverridesMinor[m.id] : undefined;
+      const unitPriceMinor = overridePrice !== undefined ? overridePrice : m ? m.priceMinor : i.unitPriceMinor;
       return {
         id: `kl_${idx + 1}`,
         itemId: i.externalItemId,

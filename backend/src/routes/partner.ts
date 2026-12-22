@@ -6,6 +6,10 @@ import { postRefundJournal } from '../domain/ledger.js';
 import { getBookedSeatsForSlot } from '../domain/reservations.js';
 import { transitionOrder, transitionReservation } from '../domain/stateMachines.js';
 import { emitKhanaKhajanaOrderStatusWebhook } from './khanaKhajanaConnect.js';
+import {
+  getKhanaKhajanaMarketplaceSettings,
+  updateKhanaKhajanaMarketplaceSettings,
+} from '../domain/enterpriseConnectEngine.js';
 import { fail, ok, recordAudit, requireAuth } from '../middleware/core.js';
 import { db } from '../store/db.js';
 
@@ -292,4 +296,79 @@ partnerRouter.get('/partner/settlements', requireAuth([...PARTNER_ROLES]), (req,
     (b) => b.entityKind === 'RESTAURANT' && hasOutletScope(req.user!, b.entityId)
   );
   return ok(req, res, batches);
+});
+
+// ==================== KHANA KHAJANA — RASVIYO MARKETPLACE MODULE (Section 7) ====================
+
+partnerRouter.get('/partner/marketplace/settings', requireAuth([...PARTNER_ROLES, 'SUPER_ADMIN']), (req, res) => {
+  const outlets = Array.from(db.outlets.values()).filter(
+    (o) => req.user!.roles.includes('SUPER_ADMIN') || hasOutletScope(req.user!, o.id)
+  );
+  const data = outlets.map((outlet) => {
+    const items = Array.from(db.menuItems.values()).filter((m) => m.outletId === outlet.id);
+    const categories = Array.from(new Map(items.map((m) => [m.categoryId, { id: m.categoryId, name: m.categoryName }])).values());
+    return {
+      outletId: outlet.id,
+      outletName: outlet.name,
+      city: outlet.city,
+      settings: getKhanaKhajanaMarketplaceSettings(outlet.id),
+      categories,
+      items: items.map((m) => ({
+        id: m.id,
+        name: m.name,
+        categoryId: m.categoryId,
+        categoryName: m.categoryName,
+        posPriceMinor: m.priceMinor,
+        available: m.available,
+      })),
+    };
+  });
+  return ok(req, res, data);
+});
+
+partnerRouter.put('/partner/marketplace/settings/:outletId', requireAuth(['PARTNER_OWNER', 'PARTNER_MANAGER', 'OPS_ADMIN', 'SUPER_ADMIN']), (req, res) => {
+  const outletId = String(req.params.outletId);
+  const outlet = db.outlets.get(outletId);
+  if (!outlet) return fail(req, res, 404, 'OUTLET_NOT_FOUND', 'Outlet not found.');
+  if (!req.user!.roles.includes('SUPER_ADMIN') && !hasOutletScope(req.user!, outletId)) {
+    return fail(req, res, 403, 'ACCESS_DENIED', 'Cross-tenant/outlet access denied.');
+  }
+  const parsed = z
+    .object({
+      marketplaceEnabled: z.boolean().optional(),
+      publishRestaurantProfile: z.boolean().optional(),
+      publishFoodCategories: z.boolean().optional(),
+      selectedCategoryIds: z.array(z.string()).optional(),
+      selectedItemIds: z.array(z.string()).optional(),
+      syncFoodImages: z.boolean().optional(),
+      syncMenuPrices: z.boolean().optional(),
+      syncStockAvailability: z.boolean().optional(),
+      syncVariantsAddons: z.boolean().optional(),
+      acceptRasviyoOrders: z.boolean().optional(),
+      forwardToPos: z.boolean().optional(),
+      forwardToKitchenTv: z.boolean().optional(),
+      enableOrderStatusSync: z.boolean().optional(),
+      deliveryAvailable: z.boolean().optional(),
+      priceOverridesMinor: z.record(z.number().int().min(100)).optional(),
+    })
+    .safeParse(req.body ?? {});
+  if (!parsed.success) {
+    return fail(req, res, 400, 'INVALID_MARKETPLACE_SETTINGS', parsed.error.issues.map((i) => i.message).join('; '));
+  }
+  const updated = updateKhanaKhajanaMarketplaceSettings(outletId, parsed.data, req.user!.id);
+  recordAudit(req, 'KHANA_KHAJANA_MARKETPLACE_SETTINGS_UPDATED', outletId, `enabled=${updated.marketplaceEnabled}`);
+  return ok(req, res, updated);
+});
+
+partnerRouter.put('/partner/marketplace/price-overrides/:outletId', requireAuth(['PARTNER_OWNER', 'PARTNER_MANAGER', 'OPS_ADMIN', 'SUPER_ADMIN']), (req, res) => {
+  const outletId = String(req.params.outletId);
+  if (!db.outlets.get(outletId)) return fail(req, res, 404, 'OUTLET_NOT_FOUND', 'Outlet not found.');
+  if (!req.user!.roles.includes('SUPER_ADMIN') && !hasOutletScope(req.user!, outletId)) {
+    return fail(req, res, 403, 'ACCESS_DENIED', 'Cross-tenant/outlet access denied.');
+  }
+  const parsed = z.object({ priceOverridesMinor: z.record(z.number().int().min(100)) }).safeParse(req.body ?? {});
+  if (!parsed.success) return fail(req, res, 400, 'INVALID_PRICE_OVERRIDES', 'Provide priceOverridesMinor map with positive integer minor units.');
+  const updated = updateKhanaKhajanaMarketplaceSettings(outletId, { priceOverridesMinor: parsed.data.priceOverridesMinor }, req.user!.id);
+  recordAudit(req, 'KHANA_KHAJANA_PRICE_OVERRIDES_UPDATED', outletId, `${Object.keys(parsed.data.priceOverridesMinor).length} overrides`);
+  return ok(req, res, updated);
 });

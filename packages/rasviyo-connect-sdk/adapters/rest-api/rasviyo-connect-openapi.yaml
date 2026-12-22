@@ -1,0 +1,95 @@
+openapi: 3.0.3
+info:
+  title: Rasviyo Connect Universal Restaurant Connector Contract
+  version: 1.1.0
+  description: >
+    Generic REST API contract for any restaurant backend (Go, Ruby, .NET, Flask, FastAPI, custom POS)
+    to connect with Rasviyo AI Connect without manual menu recreation.
+    Authentication uses HMAC-SHA256(apiSecret, "{X-Rasviyo-Timestamp}.{rawBody}") with a 300-second replay window.
+paths:
+  /.well-known/rasviyo-connect.json:
+    get:
+      summary: Public non-sensitive discovery manifest
+      responses:
+        '200':
+          description: Discovery manifest declaring protocol version, capabilities, auth methods, and endpoints.
+  /api/rasviyo-connect/health:
+    get:
+      summary: Signed health check
+      responses:
+        '200':
+          description: Connector health status.
+        '401':
+          description: Invalid HMAC signature or expired timestamp.
+  /api/rasviyo-connect/authorize:
+    post:
+      summary: One-time merchant pairing authorization
+      responses:
+        '200':
+          description: Credentials established on restaurant connector.
+  /api/rasviyo-connect/credentials/rotate:
+    post:
+      summary: Atomic 256-bit credential rotation
+      responses:
+        '200':
+          description: Credentials rotated cleanly.
+  /api/rasviyo-connect/credentials/revoke:
+    post:
+      summary: Immediate credential revocation
+      responses:
+        '200':
+          description: Credentials revoked.
+  /api/rasviyo-connect/catalog:
+    get:
+      summary: Export restaurants, branches, categories, menu items, variants, add-ons, prices, and availability
+      parameters:
+        - name: tenantId
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Canonical Rasviyo Connect catalog payload.
+  /api/rasviyo-connect/quote:
+    post:
+      summary: Authoritative live quotation and stock check before payment capture
+      responses:
+        '200':
+          description: Live authoritative pricing and item availability.
+  /api/rasviyo-connect/orders:
+    post:
+      summary: Idempotent order creation (routes to POS / Kitchen TV where supported)
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+      responses:
+        '201':
+          description: Order accepted and externalOrderId returned.
+  /api/rasviyo-connect/orders/{externalOrderId}:
+    get:
+      summary: Retrieve live order status and delivery tracking
+      parameters:
+        - name: externalOrderId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Current normalized order status.
+  /api/rasviyo-connect/orders/{externalOrderId}/cancel:
+    post:
+      summary: Request cancellation of an external order
+      parameters:
+        - name: externalOrderId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Cancellation result.

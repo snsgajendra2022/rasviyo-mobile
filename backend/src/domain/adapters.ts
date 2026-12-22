@@ -1718,17 +1718,318 @@ function registerDefaultAdapters() {
     profile: STANDARD_REST_PROFILE,
   });
   adapterRegistry.set('referral_catalog_adapter', referralHttp);
+
+  // 8. Controlled Sandbox / Demo Restaurant Providers (explicitly labeled isSandbox: true for testing)
+  function createControlledSandboxAdapter(manifest: AdapterCapabilityManifest): PlatformAdapter {
+    return {
+      manifest,
+      async execute(operation, platform, params = {}) {
+        assertSupported(manifest, operation);
+        if (params.simulateError) {
+          throw new PartnerApiError(
+            'SANDBOX_SIMULATED_OUTAGE',
+            `Controlled sandbox outage triggered for ${platform.name} (${operation}).`,
+            503
+          );
+        }
+        const now = new Date().toISOString();
+        switch (operation) {
+          case 'authenticate':
+          case 'refreshAuthentication':
+            return { authenticated: true, sandbox: true, expiresAt: new Date(Date.now() + 3600_000).toISOString() };
+          case 'testConnection':
+          case 'reportHealth':
+            return {
+              reachable: true,
+              sandbox: true,
+              status: 'HEALTHY',
+              adapterKey: manifest.adapterKey,
+              latencyMs: 14,
+              checkedAt: now,
+            };
+          case 'discoverLocations':
+            return {
+              sandbox: true,
+              locations: Array.from(platformDb.locationMappings.values()).filter((l) => l.platformId === platform.id),
+            };
+          case 'fetchRestaurants':
+          case 'fetchBranches': {
+            const restaurants: AdapterRestaurantPayload[] = Array.from(platformDb.restaurantMappings.values())
+              .filter((m) => m.platformId === platform.id)
+              .map((m) => {
+                const master = platformDb.restaurantMasters.get(m.restaurantMasterId);
+                const branch = platformDb.restaurantBranches.get(m.branchId);
+                return {
+                  externalRestaurantId: m.externalRestaurantId,
+                  externalBranchId: m.externalBranchId,
+                  name: master?.name ?? 'Sandbox Restaurant',
+                  branchName: branch?.branchName ?? 'Main Branch',
+                  verifiedBusinessId: master?.verifiedBusinessId,
+                  address: branch?.address ?? 'Main Market',
+                  cityName: platformDb.cities.get(branch?.cityId ?? '')?.name ?? 'Gwalior',
+                  pinCode: branch?.pinCode ?? '474011',
+                  lat: branch?.lat ?? 26.2183,
+                  lng: branch?.lng ?? 78.1828,
+                  cuisines: master?.cuisines ?? ['North Indian'],
+                  pureVeg: master?.pureVeg ?? false,
+                  rating: master?.rating ?? 4.5,
+                  hoursLabel: branch?.hoursLabel ?? '10:00 - 23:00',
+                  logo: master?.logo ?? '',
+                  coverImage: master?.coverImage ?? '',
+                };
+              });
+            return { sandbox: true, restaurants };
+          }
+          case 'fetchMenus':
+          case 'fetchFoodItems':
+          case 'fetchPrices':
+          case 'fetchAvailability': {
+            const items: AdapterMenuItemPayload[] = Array.from(platformDb.foodOffers.values())
+              .filter((o) => o.platformId === platform.id)
+              .map((o) => {
+                const item = platformDb.foodItems.get(o.foodItemId);
+                const cat = item ? platformDb.menuCategories.get(item.masterCategoryId) : undefined;
+                return {
+                  externalFoodItemId: o.externalFoodItemId,
+                  externalRestaurantId: o.restaurantMasterId,
+                  externalBranchId: o.branchId,
+                  name: item?.name ?? 'Sandbox Dish',
+                  description: item?.description ?? '',
+                  externalCategoryName: cat?.name ?? 'Mains',
+                  dietLabel: item?.dietLabel ?? 'VEG',
+                  basePriceMinor: o.basePriceMinor,
+                  discountedPriceMinor: o.discountedPriceMinor,
+                  packagingChargeMinor: o.packagingChargeMinor,
+                  deliveryChargeMinor: o.deliveryChargeMinor,
+                  platformFeeMinor: o.platformFeeMinor,
+                  taxBps: o.taxBps,
+                  available: o.available,
+                  prepTimeMinutes: 18,
+                  estimatedDeliveryMinutes: o.estimatedDeliveryMinutes,
+                  image: item?.image ?? '',
+                  offerText: o.applicableOfferText,
+                  referralCheckoutUrl: o.referralCheckoutUrl,
+                };
+              });
+            return { sandbox: true, items };
+          }
+          case 'checkServiceability':
+            return { serviceable: true, sandbox: true };
+          case 'validateCart':
+            return { valid: true, sandbox: true };
+          case 'requestQuote': {
+            const foodSubtotalMinor = Number(params.foodSubtotalMinor ?? 0);
+            const packagingMinor = Number(params.packagingMinor ?? 0);
+            const deliveryFeeMinor = Number(params.deliveryFeeMinor ?? 0);
+            const platformFeeMinor = Number(params.platformFeeMinor ?? 0);
+            const taxBps = Number(params.taxBps ?? 500);
+            const discountMinor = Number(params.discountMinor ?? 0);
+            const taxMinor = Math.round(((foodSubtotalMinor + packagingMinor) * taxBps) / 10000);
+            const totalMinor = Math.max(
+              0,
+              foodSubtotalMinor + packagingMinor + deliveryFeeMinor + platformFeeMinor + taxMinor - discountMinor
+            );
+            return {
+              sandbox: true,
+              externalQuoteId: `sbx_qt_${crypto.randomBytes(4).toString('hex')}`,
+              foodSubtotalMinor,
+              packagingMinor,
+              deliveryFeeMinor,
+              platformFeeMinor,
+              taxMinor,
+              discountMinor,
+              totalMinor,
+              estimatedDeliveryMinutes: Number(params.estimatedDeliveryMinutes ?? 30),
+              expiresAt: new Date(Date.now() + 10 * 60_000).toISOString(),
+              authoritative: true,
+            };
+          }
+          case 'createOrder': {
+            const extOrderId = `SBX-${platform.code}-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+            return {
+              sandbox: true,
+              externalOrderId: extOrderId,
+              externalStatus: 'ORDER_PLACED',
+              normalizedStatus: 'ORDER_PLACED',
+              deliveryOwner: manifest.defaultDeliveryOwner,
+              trackingSupported: manifest.supportedOperations.includes('retrieveDeliveryStatus'),
+              estimatedDeliveryMinutes: Number(params.estimatedDeliveryMinutes ?? 30),
+            };
+          }
+          case 'retrieveOrder':
+            return {
+              sandbox: true,
+              externalOrderId: String(params.externalOrderId ?? ''),
+              externalStatus: 'PREPARING',
+              normalizedStatus: 'PREPARING',
+            };
+          case 'cancelOrder':
+            return {
+              sandbox: true,
+              externalOrderId: String(params.externalOrderId ?? ''),
+              cancelled: true,
+              normalizedStatus: 'CANCELLED',
+            };
+          case 'retrieveDeliveryStatus':
+            return {
+              sandbox: true,
+              externalStatus: 'PREPARING',
+              normalizedStatus: 'PREPARING',
+              deliveryOwner: manifest.defaultDeliveryOwner,
+              trackingSupported: true,
+              estimatedDeliveryMinutes: 25,
+              gpsLocation: manifest.providesLiveGps ? { lat: 26.2183, lng: 78.1828, updatedAt: now } : null,
+            };
+          case 'retrievePaymentStatus':
+            return { sandbox: true, status: 'CAPTURED' };
+          case 'retrieveRefundStatus':
+            return { sandbox: true, status: 'REFUNDED' };
+          case 'processWebhook':
+            return { sandbox: true, processed: true };
+          case 'reconcileSettlement':
+            return { sandbox: true, reconciled: true };
+          default:
+            throw new UnsupportedCapabilityError(manifest.adapterKey, operation);
+        }
+      },
+    };
+  }
+
+  adapterRegistry.set(
+    'demo_external_ordering',
+    createControlledSandboxAdapter({
+      adapterKey: 'demo_external_ordering',
+      displayName: 'Controlled Sandbox — External Ordering Provider (Simulated)',
+      isSandbox: true,
+      supportedOperations: FULL_OPS,
+      supportedCapabilities: [
+        'RESTAURANT_SYNC',
+        'MENU_SYNC',
+        'FOOD_ITEM_SYNC',
+        'PRICE_SYNC',
+        'AVAILABILITY_SYNC',
+        'LOCATION_SYNC',
+        'ORDER_PLACEMENT',
+        'ORDER_CANCELLATION',
+        'PAYMENT_VERIFICATION',
+        'REFUND_PROCESSING',
+        'DELIVERY_TRACKING',
+        'SETTLEMENT_RECONCILIATION',
+      ],
+      supportedOrderingModels: ['INTEGRATED_EXTERNAL'],
+      defaultDeliveryOwner: 'EXTERNAL_PLATFORM',
+      providesLiveGps: true,
+      description: 'Controlled demo/sandbox external ordering provider for automated & staging verification.',
+    })
+  );
+
+  adapterRegistry.set(
+    'demo_regional_marketplace',
+    createControlledSandboxAdapter({
+      adapterKey: 'demo_regional_marketplace',
+      displayName: 'Controlled Sandbox — Regional Marketplace (No GPS, Simulated)',
+      isSandbox: true,
+      supportedOperations: FULL_OPS,
+      supportedCapabilities: [
+        'RESTAURANT_SYNC',
+        'MENU_SYNC',
+        'FOOD_ITEM_SYNC',
+        'PRICE_SYNC',
+        'AVAILABILITY_SYNC',
+        'LOCATION_SYNC',
+        'ORDER_PLACEMENT',
+        'ORDER_CANCELLATION',
+        'PAYMENT_VERIFICATION',
+        'DELIVERY_TRACKING',
+      ],
+      supportedOrderingModels: ['INTEGRATED_EXTERNAL'],
+      defaultDeliveryOwner: 'EXTERNAL_PLATFORM',
+      providesLiveGps: false,
+      description: 'Controlled demo/sandbox regional marketplace without live GPS coordinates.',
+    })
+  );
+
+  adapterRegistry.set(
+    'demo_restaurant_chain',
+    createControlledSandboxAdapter({
+      adapterKey: 'demo_restaurant_chain',
+      displayName: 'Controlled Sandbox — Multi-City Restaurant Chain (Simulated)',
+      isSandbox: true,
+      supportedOperations: FULL_OPS,
+      supportedCapabilities: [
+        'RESTAURANT_SYNC',
+        'MENU_SYNC',
+        'FOOD_ITEM_SYNC',
+        'PRICE_SYNC',
+        'AVAILABILITY_SYNC',
+        'LOCATION_SYNC',
+        'ORDER_PLACEMENT',
+        'ORDER_CANCELLATION',
+        'PAYMENT_VERIFICATION',
+        'DELIVERY_TRACKING',
+      ],
+      supportedOrderingModels: ['RESTAURANT_WEBSITE'],
+      defaultDeliveryOwner: 'RESTAURANT',
+      providesLiveGps: false,
+      description: 'Controlled demo/sandbox multi-city restaurant chain provider.',
+    })
+  );
+
+  adapterRegistry.set(
+    'demo_restaurant_pos',
+    createControlledSandboxAdapter({
+      adapterKey: 'demo_restaurant_pos',
+      displayName: 'Controlled Sandbox — Restaurant POS & KOT Bridge (Simulated)',
+      isSandbox: true,
+      supportedOperations: POS_OPS,
+      supportedCapabilities: [
+        'RESTAURANT_SYNC',
+        'MENU_SYNC',
+        'FOOD_ITEM_SYNC',
+        'PRICE_SYNC',
+        'AVAILABILITY_SYNC',
+        'ORDER_PLACEMENT',
+        'ORDER_CANCELLATION',
+        'SETTLEMENT_RECONCILIATION',
+      ],
+      supportedOrderingModels: ['RESTAURANT_WEBSITE'],
+      defaultDeliveryOwner: 'RESTAURANT',
+      providesLiveGps: false,
+      description: 'Controlled demo/sandbox POS/KOT provider for testing.',
+    })
+  );
+
+  adapterRegistry.set(
+    'demo_referral_platform',
+    createControlledSandboxAdapter({
+      adapterKey: 'demo_referral_platform',
+      displayName: 'Controlled Sandbox — Referral Discovery Feed (No Direct Ordering)',
+      isSandbox: true,
+      supportedOperations: REFERRAL_ONLY_OPS,
+      supportedCapabilities: [
+        'RESTAURANT_SYNC',
+        'MENU_SYNC',
+        'FOOD_ITEM_SYNC',
+        'PRICE_SYNC',
+        'AVAILABILITY_SYNC',
+        'LOCATION_SYNC',
+        'EXTERNAL_CHECKOUT',
+        'REFERRAL_REDIRECTION',
+      ],
+      supportedOrderingModels: ['REFERRAL_EXTERNAL'],
+      defaultDeliveryOwner: 'EXTERNAL_PLATFORM',
+      providesLiveGps: false,
+      description: 'Controlled demo/sandbox referral-only feed that honestly rejects direct createOrder.',
+    })
+  );
 }
 
 registerDefaultAdapters();
 
-// Map any legacy adapter keys on existing DB records directly to live HTTP adapters
+// Legacy aliases kept for backward compatibility
 const LEGACY_ADAPTER_ALIASES: Record<string, string> = {
-  demo_external_ordering: 'custom_rest_adapter',
-  demo_regional_marketplace: 'custom_rest_adapter',
-  demo_restaurant_chain: 'custom_rest_adapter',
-  demo_pos_adapter: 'petpooja_pos_adapter',
-  demo_referral_aggregator: 'referral_catalog_adapter',
+  demo_pos_adapter: 'demo_restaurant_pos',
+  demo_referral_aggregator: 'demo_referral_platform',
 };
 
 export function getAdapter(adapterKey: string): PlatformAdapter {

@@ -1,64 +1,111 @@
-/* ==================== PLATFORM INTEGRATIONS MODULE REGISTRY (35 SUPER ADMIN SCREENS) ==================== */
+/* ==================== PLATFORM INTEGRATIONS MODULE REGISTRY (CLEAN COLLAPSIBLE UI) ==================== */
 (function () {
   const STATUS_META = {
     CONNECTED: { label: 'Connected', cls: 'success' },
+    FULL_ORDER_INTEGRATION: { label: 'Full Order Integration', cls: 'success' },
+    SDK_AVAILABLE: { label: 'SDK Available', cls: 'success' },
+    PLATFORM_IDENTIFIED: { label: 'Platform Identified', cls: 'info' },
+    SDK_NOT_DETECTED: { label: 'SDK Not Detected (Info)', cls: 'info' },
+    CATALOG_ONLY: { label: 'Catalogue Only', cls: 'warning' },
+    MANUAL_FULFILLMENT: { label: 'Manual Fulfillment', cls: 'warning' },
+    AUTHORIZATION_REQUIRED: { label: 'Authorization Required', cls: 'warning' },
+    AUTHORIZATION_FAILED: { label: 'Authorization Failed', cls: 'danger' },
+    API_DOCUMENTATION_REQUIRED: { label: 'API Docs Required', cls: 'warning' },
+    AI_MAPPING_REQUIRED: { label: 'AI Mapping Required', cls: 'info' },
+    MAPPING_REVIEW_REQUIRED: { label: 'Mapping Review Needed', cls: 'warning' },
+    MANUAL_REVIEW_REQUIRED: { label: 'Manual Review Required', cls: 'danger' },
+    SYNCING: { label: 'Syncing', cls: 'info' },
+    SYNC_DELAYED: { label: 'Sync Delayed', cls: 'warning' },
+    PERMISSION_DENIED: { label: 'Permission Denied', cls: 'danger' },
+    CREDENTIAL_EXPIRED: { label: 'Credential Expired', cls: 'danger' },
+    PROVIDER_UNAVAILABLE: { label: 'Provider Unavailable', cls: 'danger' },
+    NOT_CONFIGURED: { label: 'Not Configured', cls: 'neutral' },
+    DETECTING: { label: 'Detecting', cls: 'info' },
+    TESTING: { label: 'Testing', cls: 'info' },
     DISCONNECTED: { label: 'Disconnected', cls: 'neutral' },
-    SYNCHRONIZING: { label: 'Synchronizing', cls: 'info' },
-    AUTH_EXPIRED: { label: 'Authentication Expired', cls: 'danger' },
-    CONFIG_REQUIRED: { label: 'Configuration Required', cls: 'warning' },
+    SYNCHRONIZING: { label: 'Syncing', cls: 'info' },
+    AUTH_EXPIRED: { label: 'Auth Expired', cls: 'danger' },
+    CONFIG_REQUIRED: { label: 'Setup Needed', cls: 'warning' },
     RATE_LIMITED: { label: 'Rate Limited', cls: 'warning' },
     MAINTENANCE: { label: 'Maintenance', cls: 'warning' },
     FAILED: { label: 'Failed', cls: 'danger' },
   };
 
+  const GROUP_META = {
+    'Connect & MCP': { icon: '🌐', defaultOpen: true },
+    'Enterprise AI Connect': { icon: '🚀', defaultOpen: true },
+    'Overview': { icon: '📊', defaultOpen: false },
+    'Configuration & Auth': { icon: '🔐', defaultOpen: false },
+    'Data & Geo Mapping': { icon: '🗺️', defaultOpen: false },
+    'Synchronization': { icon: '🔄', defaultOpen: false },
+    'Health & Logs': { icon: '🩺', defaultOpen: false },
+    'Finance & Controls': { icon: '🛡️', defaultOpen: false },
+  };
+
   const SCREENS = [
-    // Rasviyo Connect — Universal Website Hub (100+ -> 1,000+ Websites)
-    { id: 'rasviyo-connect', num: 0, group: 'Rasviyo Connect (Websites)', title: 'Website Connection Hub (6-Step Wizard & AI)' },
-    // Overview & Onboarding
-    { id: 'dashboard', num: 1, group: 'Overview & Platforms', title: 'Integration Dashboard' },
-    { id: 'connected', num: 2, group: 'Overview & Platforms', title: 'Connected Platforms' },
-    { id: 'available', num: 3, group: 'Overview & Platforms', title: 'Available Integrations' },
-    { id: 'add-platform', num: 4, group: 'Overview & Platforms', title: 'Add New Platform' },
-    { id: 'edit-platform', num: 5, group: 'Overview & Platforms', title: 'Edit Platform' },
-    { id: 'platform-config', num: 6, group: 'Configuration & Auth', title: 'Platform Configuration' },
-    { id: 'api-auth', num: 7, group: 'Configuration & Auth', title: 'API Authentication' },
-    { id: 'api-credentials', num: 8, group: 'Configuration & Auth', title: 'API Credential Management' },
-    { id: 'api-endpoints', num: 9, group: 'Configuration & Auth', title: 'API Endpoint Configuration' },
-    { id: 'webhooks', num: 10, group: 'Configuration & Auth', title: 'Webhook Configuration' },
-    // Mapping & Synchronization
-    { id: 'field-mapping', num: 11, group: 'Data & Geo Mapping', title: 'Field Mapping' },
-    { id: 'restaurant-mapping', num: 12, group: 'Data & Geo Mapping', title: 'Restaurant Mapping' },
-    { id: 'menu-mapping', num: 13, group: 'Data & Geo Mapping', title: 'Menu Mapping' },
-    { id: 'category-mapping', num: 14, group: 'Data & Geo Mapping', title: 'Category Mapping' },
-    { id: 'location-mapping', num: 15, group: 'Data & Geo Mapping', title: 'Location Mapping & Geo' },
-    { id: 'price-sync', num: 16, group: 'Synchronization', title: 'Price Synchronization' },
-    { id: 'inventory-sync', num: 17, group: 'Synchronization', title: 'Inventory Synchronization' },
-    { id: 'order-sync', num: 18, group: 'Synchronization', title: 'Order Synchronization' },
-    { id: 'payment-sync', num: 19, group: 'Synchronization', title: 'Payment Synchronization' },
-    { id: 'delivery-sync', num: 20, group: 'Synchronization', title: 'Delivery Tracking Sync' },
-    // Operations, Health, Finance & Governance
-    { id: 'activity-logs', num: 21, group: 'Logs, Retries & Health', title: 'Integration Activity Logs' },
-    { id: 'failed-records', num: 22, group: 'Logs, Retries & Health', title: 'Failed Sync Records' },
-    { id: 'retry-management', num: 23, group: 'Logs, Retries & Health', title: 'Retry Management' },
-    { id: 'health-monitoring', num: 24, group: 'Logs, Retries & Health', title: 'Integration Health Monitoring' },
-    { id: 'commissions', num: 25, group: 'Finance & Analytics', title: 'Platform Commission Config' },
-    { id: 'settlements', num: 26, group: 'Finance & Analytics', title: 'Platform Settlement Mgmt' },
-    { id: 'api-usage', num: 27, group: 'Finance & Analytics', title: 'API Usage Reports' },
-    { id: 'analytics', num: 28, group: 'Finance & Analytics', title: 'Platform Performance Analytics' },
-    { id: 'permissions', num: 29, group: 'Security & Controls', title: 'Integration Permissions' },
-    { id: 'audit-history', num: 30, group: 'Security & Controls', title: 'Platform Audit History' },
-    { id: 'enable-disable', num: 31, group: 'Security & Controls', title: 'Enable / Disable Integration' },
-    { id: 'maintenance-mode', num: 32, group: 'Security & Controls', title: 'Platform Maintenance Mode' },
-    { id: 'testing-console', num: 33, group: 'Security & Controls', title: 'Integration Testing Console' },
-    { id: 'error-dashboard', num: 34, group: 'Security & Controls', title: 'Integration Error Dashboard' },
-    { id: 'platform-overview', num: 35, group: 'Security & Controls', title: 'Platform Details & Overview' },
+    // Primary Workspaces (Pinned Open)
+    { id: 'rasviyo-connect', icon: '🌐', group: 'Connect & MCP', title: 'Website Connect', badge: 'V4' },
+    { id: 'onboarding-9step', icon: '🧭', group: 'Enterprise AI Connect', title: '9-Step Onboarding', badge: '9' },
+    { id: 'connector-marketplace', icon: '🔌', group: 'Enterprise AI Connect', title: 'Connectors & Versions', badge: '23' },
+    { id: 'capability-matrix', icon: '✅', group: 'Enterprise AI Connect', title: 'Capability Matrix', badge: '17' },
+    { id: 'import-review', icon: '📥', group: 'Enterprise AI Connect', title: 'Import Review & AI Map' },
+    { id: 'live-sync-monitor', icon: '⚡', group: 'Enterprise AI Connect', title: 'Live Sync & Outbox' },
+    { id: 'order-routing-ops', icon: '📦', group: 'Enterprise AI Connect', title: 'Order Routing & Review' },
+    { id: 'serviceability-zones', icon: '🗺️', group: 'Enterprise AI Connect', title: 'Serviceability Zones' },
+    { id: 'ai-usage-notifications', icon: '🤖', group: 'Enterprise AI Connect', title: 'AI Usage & Alerts' },
+    { id: 'swiggy-mcp', icon: '🧡', group: 'Connect & MCP', title: 'Swiggy MCP', badge: '62' },
+    // Overview
+    { id: 'dashboard', icon: '📊', group: 'Overview', title: 'Overview Dashboard' },
+    { id: 'connected', icon: '✅', group: 'Overview', title: 'Connected Platforms' },
+    { id: 'available', icon: '🧩', group: 'Overview', title: 'Available Platforms' },
+    { id: 'add-platform', icon: '➕', group: 'Overview', title: 'Add Platform' },
+    { id: 'edit-platform', icon: '✏️', group: 'Overview', title: 'Edit Platform' },
+    // Configuration & Auth
+    { id: 'platform-config', icon: '⚙️', group: 'Configuration & Auth', title: 'Platform Settings' },
+    { id: 'api-auth', icon: '🔑', group: 'Configuration & Auth', title: 'API Authentication' },
+    { id: 'api-credentials', icon: '🔒', group: 'Configuration & Auth', title: 'Credentials Vault' },
+    { id: 'api-endpoints', icon: '🔗', group: 'Configuration & Auth', title: 'API Endpoints' },
+    { id: 'webhooks', icon: '🪝', group: 'Configuration & Auth', title: 'Webhooks' },
+    // Data & Geo Mapping
+    { id: 'field-mapping', icon: '🧬', group: 'Data & Geo Mapping', title: 'Field Mapping' },
+    { id: 'restaurant-mapping', icon: '🍽️', group: 'Data & Geo Mapping', title: 'Restaurants' },
+    { id: 'menu-mapping', icon: '📋', group: 'Data & Geo Mapping', title: 'Menus' },
+    { id: 'category-mapping', icon: '🏷️', group: 'Data & Geo Mapping', title: 'Categories' },
+    { id: 'location-mapping', icon: '📍', group: 'Data & Geo Mapping', title: 'Locations & PINs' },
+    // Synchronization
+    { id: 'price-sync', icon: '₹', group: 'Synchronization', title: 'Price Sync' },
+    { id: 'inventory-sync', icon: '📦', group: 'Synchronization', title: 'Inventory Sync' },
+    { id: 'order-sync', icon: '🧾', group: 'Synchronization', title: 'Order Sync' },
+    { id: 'payment-sync', icon: '💳', group: 'Synchronization', title: 'Payment Sync' },
+    { id: 'delivery-sync', icon: '🛵', group: 'Synchronization', title: 'Delivery Tracking' },
+    // Health & Logs
+    { id: 'health-monitoring', icon: '💚', group: 'Health & Logs', title: 'Health Monitor' },
+    { id: 'error-dashboard', icon: '⚠️', group: 'Health & Logs', title: 'Error Dashboard' },
+    { id: 'activity-logs', icon: '📜', group: 'Health & Logs', title: 'Activity Logs' },
+    { id: 'failed-records', icon: '❌', group: 'Health & Logs', title: 'Failed Syncs' },
+    { id: 'retry-management', icon: '🔁', group: 'Health & Logs', title: 'Retry Queue' },
+    { id: 'testing-console', icon: '🧪', group: 'Health & Logs', title: 'Test Console' },
+    // Finance & Controls
+    { id: 'commissions', icon: '💸', group: 'Finance & Controls', title: 'Commissions' },
+    { id: 'settlements', icon: '🏦', group: 'Finance & Controls', title: 'Settlements' },
+    { id: 'api-usage', icon: '📈', group: 'Finance & Controls', title: 'API Usage' },
+    { id: 'analytics', icon: '📉', group: 'Finance & Controls', title: 'Analytics' },
+    { id: 'permissions', icon: '👤', group: 'Finance & Controls', title: 'Permissions' },
+    { id: 'audit-history', icon: '🕵️', group: 'Finance & Controls', title: 'Audit History' },
+    { id: 'enable-disable', icon: '🎚️', group: 'Finance & Controls', title: 'Enable / Disable' },
+    { id: 'maintenance-mode', icon: '🛠️', group: 'Finance & Controls', title: 'Maintenance' },
+    { id: 'platform-overview', icon: '📄', group: 'Finance & Controls', title: 'Platform Details' },
   ];
 
   const piState = {
-    activeScreen: 'dashboard',
+    activeScreen: 'rasviyo-connect',
     selectedPlatformId: 'plat_direct_kk',
     prefillTemplate: null,
     screenSearch: '',
+    openGroups: {
+      'Connect & MCP': true,
+      'Overview': true,
+    },
   };
 
   function statusBadge(status) {
@@ -67,17 +114,14 @@
   }
 
   function cleanName(name) {
-    return String(name ?? '')
-      .replace(/\s*\(Demo Sandbox\)/gi, '')
-      .replace(/\s*\(Demo\)/gi, '')
-      .trim();
+    return String(name ?? '').trim();
   }
 
   function formatAuthBadge(auth) {
     const map = {
       AUTHORIZED: { label: 'Authorized', cls: 'success' },
       PENDING_AUTHORIZATION: { label: 'Pending Approval', cls: 'warning' },
-      SANDBOX_DEMO: { label: 'Partner Staging', cls: 'info' },
+      SANDBOX_DEMO: { label: 'Sandbox / Simulated', cls: 'warning' },
       REVOKED: { label: 'Revoked', cls: 'danger' },
     };
     const m = map[auth] || { label: auth || 'Authorized', cls: 'neutral' };
@@ -86,7 +130,7 @@
 
   function formatModeBadge(isSandbox) {
     return isSandbox
-      ? '<span class="badge info">Partner API</span>'
+      ? '<span class="badge warning">Sandbox / Demo</span>'
       : '<span class="badge success">Live Production</span>';
   }
 
@@ -117,7 +161,7 @@
     try {
       platforms = await adminApi('/admin/integrations/platforms');
     } catch (e) {
-      root.innerHTML = `<div class="card card-pad"><h3>Platform Integrations Access Required</h3><p class="muted">${esc(e.message)}</p></div>`;
+      root.innerHTML = `<div class="card card-pad"><h3>Integrations Access Required</h3><p class="muted">${esc(e.message)}</p></div>`;
       return;
     }
 
@@ -125,71 +169,90 @@
       piState.selectedPlatformId = platforms[0].id;
     }
 
+    const activeMeta = SCREENS.find((s) => s.id === piState.activeScreen) || SCREENS[0];
+    if (activeMeta) piState.openGroups[activeMeta.group] = true;
+
     const groups = [...new Set(SCREENS.map((s) => s.group))];
     const q = piState.screenSearch.trim().toLowerCase();
+    const isStandaloneHub = piState.activeScreen === 'rasviyo-connect' || piState.activeScreen === 'swiggy-mcp';
 
     root.innerHTML = `
       <div class="pi-shell">
         <aside class="pi-sidebar card">
           <div class="pi-sidebar-head">
             <div>
-              <div class="pi-kicker">SUPER ADMIN MODULE</div>
-              <h3 style="margin:2px 0 0">Platform Integrations</h3>
-              <p class="muted" style="font-size:12px;margin:2px 0 0">35 Enterprise Screens · Live MySQL</p>
+              <div class="pi-kicker">INTEGRATIONS</div>
+              <h3 style="margin:2px 0 0;font-size:16px">Rasviyo Hub</h3>
             </div>
           </div>
           <div style="padding:10px 12px;border-bottom:1px solid var(--line)">
-            <input id="piScreenFilter" placeholder="Filter 35 screens..." value="${esc(piState.screenSearch)}" style="width:100%;padding:7px 10px;border:1px solid var(--line);border-radius:8px;font-size:12px" />
+            <input id="piScreenFilter" placeholder="Search menu..." value="${esc(piState.screenSearch)}" style="width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:10px;font-size:12px" />
           </div>
           <div class="pi-nav-scroll">
             ${groups
               .map((grp) => {
                 const items = SCREENS.filter(
-                  (s) => s.group === grp && (!q || s.title.toLowerCase().includes(q) || String(s.num) === q)
+                  (s) => s.group === grp && (!q || s.title.toLowerCase().includes(q) || grp.toLowerCase().includes(q))
                 );
                 if (items.length === 0) return '';
+                const isOpen = Boolean(q || piState.openGroups[grp]);
+                const gMeta = GROUP_META[grp] || { icon: '•' };
                 return `
-                  <div class="pi-group-label">${esc(grp)}</div>
-                  ${items
-                    .map(
-                      (s) => `
-                    <button class="pi-nav-item ${piState.activeScreen === s.id ? 'active' : ''}" data-screen="${s.id}">
-                      <span class="pi-num">${String(s.num).padStart(2, '0')}</span>
-                      <span>${esc(s.title)}</span>
-                    </button>`
-                    )
-                    .join('')}
+                  <div class="pi-acc-group">
+                    <button type="button" class="pi-acc-btn ${isOpen ? 'open' : ''}" data-grp="${esc(grp)}">
+                      <span>${gMeta.icon} ${esc(grp)}</span>
+                      <span class="pi-acc-caret">${isOpen ? '▾' : '▸'}</span>
+                    </button>
+                    ${
+                      isOpen
+                        ? `<div class="pi-acc-items">
+                            ${items
+                              .map(
+                                (s) => `
+                              <button type="button" class="pi-nav-item ${piState.activeScreen === s.id ? 'active' : ''}" data-screen="${s.id}">
+                                <span class="pi-ic">${s.icon}</span>
+                                <span style="flex:1;text-align:left">${esc(s.title)}</span>
+                                ${s.badge ? `<span class="pi-pill-mini">${esc(s.badge)}</span>` : ''}
+                              </button>`
+                              )
+                              .join('')}
+                          </div>`
+                        : ''
+                    }
+                  </div>
                 `;
               })
               .join('')}
           </div>
           <div style="padding:10px 12px;border-top:1px solid var(--line);font-size:12px">
-            <a href="http://localhost:4000/api/docs" target="_blank" style="color:var(--primary);font-weight:700;text-decoration:none">Open Swagger / OpenAPI Docs ↗</a>
+            <a href="http://localhost:4000/api/docs" target="_blank" rel="noopener" style="color:var(--primary);font-weight:700;text-decoration:none">API Docs (Swagger) ↗</a>
           </div>
         </aside>
 
         <section class="pi-main">
-          <div class="pi-context-bar card card-pad">
-            <div class="row" style="flex-wrap:wrap;gap:12px">
-              <div>
-                <div class="pi-kicker">ACTIVE SCREEN · #${SCREENS.find((s) => s.id === piState.activeScreen)?.num ?? 1} OF 35</div>
-                <h2 style="margin:2px 0 0">${esc(SCREENS.find((s) => s.id === piState.activeScreen)?.title ?? 'Integration Dashboard')}</h2>
-              </div>
-              <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
-                <label style="font-size:12px;font-weight:700;color:var(--ink-secondary)">Selected Platform:</label>
-                <select id="piPlatformPicker" style="padding:8px 10px;border:1px solid var(--line);border-radius:10px;font-weight:600">
-                  ${platforms
-                    .map(
-                      (p) =>
-                        `<option value="${p.id}" ${p.id === piState.selectedPlatformId ? 'selected' : ''}>${esc(cleanName(p.name))}</option>`
-                    )
-                    .join('')}
-                </select>
-                <button class="btn secondary sm" id="piQuickAddBtn">+ Add Platform</button>
+          ${
+            isStandaloneHub
+              ? ''
+              : `
+            <div class="pi-context-bar card" style="padding:12px 16px;margin-bottom:14px">
+              <div class="row" style="justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
+                <h2 style="margin:0;font-size:18px">${activeMeta.icon} ${esc(activeMeta.title)}</h2>
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                  <select id="piPlatformPicker" style="padding:7px 10px;border:1px solid var(--line);border-radius:10px;font-weight:600;font-size:13px">
+                    ${platforms
+                      .map(
+                        (p) =>
+                          `<option value="${p.id}" ${p.id === piState.selectedPlatformId ? 'selected' : ''}>${esc(cleanName(p.name))}</option>`
+                      )
+                      .join('')}
+                  </select>
+                  <button class="btn secondary sm" id="piQuickAddBtn">+ Add</button>
+                </div>
               </div>
             </div>
-          </div>
-          <div id="piScreenBody"><div class="loading">Loading screen...</div></div>
+          `
+          }
+          <div id="piScreenBody"><div class="loading">Loading...</div></div>
         </section>
       </div>
     `;
@@ -199,6 +262,14 @@
       renderPlatformIntegrations(root);
     };
 
+    document.querySelectorAll('.pi-acc-btn').forEach((btn) => {
+      btn.onclick = () => {
+        const g = btn.dataset.grp;
+        piState.openGroups[g] = !piState.openGroups[g];
+        renderPlatformIntegrations(root);
+      };
+    });
+
     document.querySelectorAll('.pi-nav-item').forEach((btn) => {
       btn.onclick = () => {
         piState.activeScreen = btn.dataset.screen;
@@ -206,26 +277,32 @@
       };
     });
 
-    document.getElementById('piPlatformPicker').onchange = (e) => {
-      piState.selectedPlatformId = e.target.value;
-      renderCurrentScreen();
-    };
+    const picker = document.getElementById('piPlatformPicker');
+    if (picker) {
+      picker.onchange = (e) => {
+        piState.selectedPlatformId = e.target.value;
+        renderCurrentScreen();
+      };
+    }
 
-    document.getElementById('piQuickAddBtn').onclick = () => {
-      piState.prefillTemplate = null;
-      piState.activeScreen = 'add-platform';
-      renderPlatformIntegrations(root);
-    };
+    const addBtn = document.getElementById('piQuickAddBtn');
+    if (addBtn) {
+      addBtn.onclick = () => {
+        piState.prefillTemplate = null;
+        piState.activeScreen = 'add-platform';
+        renderPlatformIntegrations(root);
+      };
+    }
 
     async function renderCurrentScreen() {
       const container = document.getElementById('piScreenBody');
       if (!container) return;
       const fn = handlers[piState.activeScreen];
       if (!fn) {
-        container.innerHTML = `<div class="card card-pad"><p class="muted">Screen '${esc(piState.activeScreen)}' handler not registered.</p></div>`;
+        container.innerHTML = `<div class="card card-pad"><p class="muted">Screen '${esc(piState.activeScreen)}' not available.</p></div>`;
         return;
       }
-      container.innerHTML = '<div class="loading">Loading live data...</div>';
+      container.innerHTML = '<div class="loading">Loading...</div>';
       try {
         await fn(container, {
           platforms,
@@ -243,7 +320,7 @@
           prefillTemplate: piState.prefillTemplate,
         });
       } catch (e) {
-        container.innerHTML = `<div class="card card-pad"><h3>Error Loading Screen</h3><p class="muted">${esc(e.message)}</p></div>`;
+        container.innerHTML = `<div class="card card-pad"><h3>Could not load screen</h3><p class="muted">${esc(e.message)}</p></div>`;
       }
     }
 

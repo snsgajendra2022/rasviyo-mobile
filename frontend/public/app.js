@@ -911,6 +911,8 @@ async function renderOrders(root) {
   `;
 }
 
+let posActiveSection = 'orders';
+
 async function renderPartner(root) {
   const [outlets, orders, connections] = await Promise.all([
     api('/partner/outlets', { user: 'u_partner_1' }),
@@ -918,27 +920,273 @@ async function renderPartner(root) {
     api('/partner/integrations/connections', { user: 'u_partner_1' }),
   ]);
 
+  const incomingCount = orders.filter((o) => o.orderState === 'SUBMITTED').length;
+  const prepCount = orders.filter((o) => o.orderState === 'ACCEPTED' || o.orderState === 'PREPARING').length;
+  const readyCount = orders.filter((o) => o.orderState === 'READY_FOR_PICKUP').length;
+
   root.innerHTML = `
-    <div class="section-head">
-      <div>
-        <h2>Restaurant Partner Portal</h2>
-        <p class="muted">Kitchen order fulfillment &amp; connected POS / website channels.</p>
+    <div class="pos-shell">
+      <aside class="pos-sidebar card">
+        <div class="pos-sidebar-head">
+          <div class="pi-kicker">RASVIYO POS &amp; KDS</div>
+          <h3 style="margin:2px 0 0">Restaurant POS</h3>
+          <p class="muted" style="font-size:12px;margin:2px 0 0">${outlets[0]?.name || 'Gwalior Zaika'} · Live Terminal</p>
+        </div>
+
+        <nav class="pos-nav" aria-label="POS Side Menu">
+          <div class="pos-nav-group">OPERATIONS</div>
+          <button type="button" class="pos-nav-btn ${posActiveSection === 'orders' ? 'active' : ''}" data-possec="orders">
+            <span>Live Orders &amp; KDS</span>
+            <span class="pos-pill ${incomingCount ? 'alert' : ''}">${orders.length}</span>
+          </button>
+          <button type="button" class="pos-nav-btn ${posActiveSection === 'outlets' ? 'active' : ''}" data-possec="outlets">
+            <span>Outlets &amp; Kitchen Status</span>
+            <span class="pos-pill">${outlets.length}</span>
+          </button>
+
+          <div class="pos-nav-group">CHANNELS &amp; MCP</div>
+          <button type="button" class="pos-nav-btn ${posActiveSection === 'rasviyo-marketplace' ? 'active' : ''}" data-possec="rasviyo-marketplace">
+            <span>Rasviyo Marketplace</span>
+            <span class="pos-pill">Native</span>
+          </button>
+          <button type="button" class="pos-nav-btn swiggy-accent ${posActiveSection === 'swiggy-mcp' ? 'active' : ''}" data-possec="swiggy-mcp">
+            <span>Swiggy MCP Builders</span>
+            <span class="pos-pill swiggy">62 Tools</span>
+          </button>
+          <button type="button" class="pos-nav-btn ${posActiveSection === 'channels' ? 'active' : ''}" data-possec="channels">
+            <span>Connected Channels</span>
+            <span class="pos-pill">${connections.length}</span>
+          </button>
+        </nav>
+
+        <div class="pos-sidebar-foot">
+          <button class="btn" style="width:100%" id="partnerAddPlatform">+ Add Platform / POS</button>
+        </div>
+      </aside>
+
+      <section class="pos-main" id="posMainPane"></section>
+    </div>
+  `;
+
+  document.getElementById('partnerAddPlatform').onclick = () => openAddPlatformModal(outlets);
+  root.querySelectorAll('[data-possec]').forEach((btn) => {
+    btn.onclick = () => {
+      posActiveSection = btn.dataset.possec;
+      renderPartner(root);
+    };
+  });
+
+  const main = root.querySelector('#posMainPane');
+
+  if (posActiveSection === 'rasviyo-marketplace') {
+    const branches = await api('/partner/marketplace/settings', { user: 'u_partner_1' });
+    const b = branches[0];
+    if (!b) {
+      main.innerHTML = '<div class="card card-pad"><p class="muted">No Khana Khajana outlets assigned to this account.</p></div>';
+      return;
+    }
+    const s = b.settings;
+    const toggleFields = [
+      ['marketplaceEnabled', 'Enable Rasviyo Marketplace'],
+      ['publishRestaurantProfile', 'Publish restaurant profile'],
+      ['publishFoodCategories', 'Publish food categories'],
+      ['syncFoodImages', 'Synchronize food images'],
+      ['syncMenuPrices', 'Synchronize menu prices'],
+      ['syncStockAvailability', 'Synchronize stock availability'],
+      ['syncVariantsAddons', 'Synchronize variations and add-ons'],
+      ['acceptRasviyoOrders', 'Accept Rasviyo orders'],
+      ['forwardToPos', 'Forward orders to POS'],
+      ['forwardToKitchenTv', 'Forward orders to Kitchen TV'],
+      ['enableOrderStatusSync', 'Enable order status synchronization'],
+      ['deliveryAvailable', 'Delivery availability enabled'],
+    ];
+    main.innerHTML = `
+      <div class="pi-head">
+        <div>
+          <div class="pi-kicker">KHANA KHAJANA NATIVE MODULE</div>
+          <h2>Rasviyo Marketplace Settings — ${b.outletName}</h2>
+          <p class="muted">Publish your existing Khana Khajana menu to Rasviyo without recreating any dish. Set optional marketplace-specific prices without overwriting POS prices.</p>
+        </div>
       </div>
-      <button class="btn" id="partnerAddPlatform">+ Add Platform / Portal</button>
+      <div class="card card-pad" style="margin-bottom:14px">
+        <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px">
+          ${toggleFields
+            .map(
+              ([key, label]) => `
+            <label style="display:flex;align-items:center;gap:8px;padding:8px;border:1px solid #e2e8f0;border-radius:10px;cursor:pointer">
+              <input type="checkbox" class="kk-mkt-chk" data-key="${key}" ${s[key] ? 'checked' : ''} />
+              <span>${label}</span>
+            </label>`
+            )
+            .join('')}
+        </div>
+        <div class="row" style="margin-top:14px">
+          <button type="button" class="btn" id="saveKkMktBtn">Save Rasviyo Marketplace Settings</button>
+        </div>
+      </div>
+      <div class="card card-pad">
+        <h3>Marketplace-Specific Price Overrides (Optional)</h3>
+        <p class="muted" style="margin-bottom:10px">Source POS prices remain unchanged. Leave blank to sync exact POS price.</p>
+        <table class="table">
+          <thead><tr><th>Item</th><th>Category</th><th>POS Price</th><th>Rasviyo Override (₹)</th></tr></thead>
+          <tbody>
+            ${b.items
+              .map((it) => {
+                const ov = s.priceOverridesMinor && s.priceOverridesMinor[it.id];
+                return `<tr>
+                  <td>${it.name}</td>
+                  <td>${it.categoryName}</td>
+                  <td>${formatINR(it.posPriceMinor)}</td>
+                  <td><input type="number" step="1" min="1" class="kk-ov-inp" data-item="${it.id}" value="${ov ? Math.round(ov / 100) : ''}" placeholder="${Math.round(it.posPriceMinor / 100)}" style="max-width:110px" /></td>
+                </tr>`;
+              })
+              .join('')}
+          </tbody>
+        </table>
+        <div class="row" style="margin-top:12px">
+          <button type="button" class="btn secondary" id="saveKkOvBtn">Save Marketplace Price Overrides</button>
+        </div>
+      </div>
+    `;
+    main.querySelector('#saveKkMktBtn').onclick = async () => {
+      const patch = {};
+      main.querySelectorAll('.kk-mkt-chk').forEach((el) => { patch[el.dataset.key] = el.checked; });
+      await api(`/partner/marketplace/settings/${b.outletId}`, { method: 'PUT', user: 'u_partner_1', body: patch });
+      showToast('Rasviyo Marketplace settings saved');
+      renderPartner(root);
+    };
+    main.querySelector('#saveKkOvBtn').onclick = async () => {
+      const priceOverridesMinor = {};
+      main.querySelectorAll('.kk-ov-inp').forEach((el) => {
+        const val = Number(el.value);
+        if (val > 0) priceOverridesMinor[el.dataset.item] = Math.round(val * 100);
+      });
+      await api(`/partner/marketplace/price-overrides/${b.outletId}`, {
+        method: 'PUT',
+        user: 'u_partner_1',
+        body: { priceOverridesMinor },
+      });
+      showToast('Marketplace price overrides updated');
+      renderPartner(root);
+    };
+    return;
+  }
+
+  if (posActiveSection === 'swiggy-mcp') {
+    if (window.RasviyoSwiggyMcp) {
+      await window.RasviyoSwiggyMcp.render(main);
+    } else {
+      main.innerHTML = '<div class="card card-pad"><h3>Swiggy MCP module loading...</h3></div>';
+    }
+    return;
+  }
+
+  if (posActiveSection === 'outlets') {
+    main.innerHTML = `
+      <div class="pi-head">
+        <div>
+          <h2>POS Outlets &amp; Kitchen Status</h2>
+          <p class="muted">Active restaurant branches synced with Rasviyo Marketplace &amp; POS.</p>
+        </div>
+      </div>
+      <div class="grid">
+        ${outlets
+          .map(
+            (o) => `
+          <div class="card card-pad">
+            <div class="row"><strong>${o.name}</strong><span class="badge success">${o.isOpen ? 'OPEN' : 'CLOSED'}</span></div>
+            <p class="muted" style="margin:6px 0">${o.address || o.cityName || 'Gwalior'} · PIN ${o.pinCode || '474002'}</p>
+            <div class="chips">
+              <span class="badge info">Avg Prep: ${o.avgPrepMinutes || 20} min</span>
+              ${o.dineInEnabled ? '<span class="badge success">Dine-In Enabled</span>' : ''}
+            </div>
+          </div>`
+          )
+          .join('')}
+      </div>
+    `;
+    return;
+  }
+
+  if (posActiveSection === 'channels') {
+    main.innerHTML = `
+      <div class="pi-head">
+        <div>
+          <h2>Connected POS, Website &amp; Partner Channels (${connections.length})</h2>
+          <p class="muted">Sync menus, prices, and inventory across authorized channels or revoke connectors cleanly.</p>
+        </div>
+        <button class="btn sm" id="posAddChanBtn">+ Add Platform / Portal</button>
+      </div>
+      <div class="grid">
+        ${connections
+          .map(
+            (c) => `
+          <div class="card card-pad">
+            <div class="row"><strong>${c.providerName}</strong><span class="badge ${c.status === 'ACTIVE' ? 'success' : 'warning'}">${c.status}</span></div>
+            <p class="muted">${c.outletName} · ${c.connectorClass}</p>
+            <p class="muted">Endpoint: ${c.endpointHost}</p>
+            <p class="muted">Capabilities: ${c.capabilities.join(', ')}</p>
+            <div class="row" style="margin-top:12px;gap:8px">
+              <button class="btn secondary sm sync-conn" data-id="${c.id}">Sync Catalog</button>
+              ${c.status !== 'REVOKED' ? `<button class="btn danger sm revoke-conn" data-id="${c.id}">Revoke</button>` : ''}
+            </div>
+          </div>`
+          )
+          .join('')}
+      </div>
+    `;
+    main.querySelector('#posAddChanBtn').onclick = () => openAddPlatformModal(outlets);
+    main.querySelectorAll('.sync-conn').forEach((b) => {
+      b.onclick = async () => {
+        try {
+          const res = await api(`/partner/integrations/connections/${b.dataset.id}/sync`, { method: 'POST', user: 'u_partner_1' });
+          showToast(`Synced ${res.syncedItems} items`);
+          renderPartner(root);
+        } catch (e) {
+          showToast(e.message);
+        }
+      };
+    });
+    main.querySelectorAll('.revoke-conn').forEach((b) => {
+      b.onclick = async () => {
+        await api(`/partner/integrations/connections/${b.dataset.id}/revoke`, { method: 'POST', user: 'u_partner_1' });
+        showToast('Connector revoked safely');
+        renderPartner(root);
+      };
+    });
+    return;
+  }
+
+  // Default: Live POS Orders & Kitchen Display System (KDS)
+  main.innerHTML = `
+    <div class="pi-head">
+      <div>
+        <h2>Live POS Orders &amp; Kitchen Display (KDS)</h2>
+        <p class="muted">Accept incoming orders, track kitchen preparation, and mark dishes ready for rider pickup.</p>
+      </div>
+      <div class="row" style="gap:8px">
+        <button class="btn secondary sm" id="posOpenSwiggyBtn">Open Swiggy MCP (62 Tools) →</button>
+      </div>
     </div>
 
-    <div class="section-head"><h2>Incoming &amp; Active Orders (Gwalior Zaika)</h2></div>
+    <div class="kpi-grid" style="margin-bottom:14px">
+      <div class="kpi"><div class="kpi-label">Incoming Orders</div><div class="kpi-val">${incomingCount}</div><div class="kpi-sub">Awaiting POS acceptance</div></div>
+      <div class="kpi"><div class="kpi-label">In Kitchen (KDS)</div><div class="kpi-val">${prepCount}</div><div class="kpi-sub">Accepted &amp; preparing</div></div>
+      <div class="kpi"><div class="kpi-label">Ready for Pickup</div><div class="kpi-val">${readyCount}</div><div class="kpi-sub">Waiting for rider handoff</div></div>
+      <div class="kpi"><div class="kpi-label">Connected Channels</div><div class="kpi-val">${connections.length}</div><div class="kpi-sub">POS · Web · Swiggy MCP</div></div>
+    </div>
+
     <div class="grid">
       ${
         orders.length === 0
-          ? '<div class="card card-pad"><p class="muted">No orders yet.</p></div>'
+          ? '<div class="card card-pad"><p class="muted">No active kitchen orders right now.</p></div>'
           : orders
               .map(
                 (o) => `
         <div class="card card-pad">
           <div class="row"><strong>${o.publicRef} · ${formatINR(o.totalMinor)}</strong><span class="badge warning">${o.orderState}</span></div>
-          <p class="muted">${o.lines.map((l) => `${l.quantity}× ${l.name}`).join(', ')}</p>
-          <div class="row" style="margin-top:12px">
+          <p class="muted" style="margin:6px 0">${o.lines.map((l) => `${l.quantity}× ${l.name}`).join(', ')}</p>
+          <div class="row" style="margin-top:12px;gap:8px">
             ${o.orderState === 'SUBMITTED' ? `<button class="btn sm act-ord" data-id="${o.id}" data-act="accept">Accept</button><button class="btn danger sm act-ord" data-id="${o.id}" data-act="reject">Reject</button>` : ''}
             ${o.orderState === 'ACCEPTED' ? `<button class="btn sm act-ord" data-id="${o.id}" data-act="start-preparation">Start Preparing</button>` : ''}
             ${o.orderState === 'PREPARING' ? `<button class="btn sm act-ord" data-id="${o.id}" data-act="ready">Mark Ready</button>` : ''}
@@ -948,55 +1196,22 @@ async function renderPartner(root) {
               .join('')
       }
     </div>
-
-    <div class="section-head"><h2>Connected Platforms (${connections.length})</h2></div>
-    <div class="grid">
-      ${connections
-        .map(
-          (c) => `
-        <div class="card card-pad">
-          <div class="row"><strong>${c.providerName}</strong><span class="badge ${c.status === 'ACTIVE' ? 'success' : 'warning'}">${c.status}</span></div>
-          <p class="muted">${c.outletName} · ${c.connectorClass}</p>
-          <p class="muted">Endpoint: ${c.endpointHost}</p>
-          <p class="muted">Capabilities: ${c.capabilities.join(', ')}</p>
-          <div class="row" style="margin-top:12px">
-            <button class="btn secondary sm sync-conn" data-id="${c.id}">Sync Catalog</button>
-            ${c.status !== 'REVOKED' ? `<button class="btn danger sm revoke-conn" data-id="${c.id}">Revoke</button>` : ''}
-          </div>
-        </div>`
-        )
-        .join('')}
-    </div>
   `;
 
-  document.getElementById('partnerAddPlatform').onclick = () => openAddPlatformModal(outlets);
-  document.querySelectorAll('.act-ord').forEach((b) => {
+  main.querySelector('#posOpenSwiggyBtn').onclick = () => {
+    posActiveSection = 'swiggy-mcp';
+    renderPartner(root);
+  };
+
+  main.querySelectorAll('.act-ord').forEach((b) => {
     b.onclick = async () => {
       try {
         await api(`/partner/orders/${b.dataset.id}/${b.dataset.act}`, { method: 'POST', user: 'u_partner_1', body: {} });
         showToast(`Order updated (${b.dataset.act})`);
-        render();
+        renderPartner(root);
       } catch (e) {
         showToast(e.message);
       }
-    };
-  });
-  document.querySelectorAll('.sync-conn').forEach((b) => {
-    b.onclick = async () => {
-      try {
-        const res = await api(`/partner/integrations/connections/${b.dataset.id}/sync`, { method: 'POST', user: 'u_partner_1' });
-        showToast(`Synced ${res.syncedItems} items`);
-        render();
-      } catch (e) {
-        showToast(e.message);
-      }
-    };
-  });
-  document.querySelectorAll('.revoke-conn').forEach((b) => {
-    b.onclick = async () => {
-      await api(`/partner/integrations/connections/${b.dataset.id}/revoke`, { method: 'POST', user: 'u_partner_1' });
-      showToast('Connector revoked safely');
-      render();
     };
   });
 }
@@ -1160,7 +1375,7 @@ window.kkDownloadCsv = async (path, filename) => {
 async function render() {
   const root = document.getElementById('app');
   root.innerHTML = '<div class="loading">Loading...</div>';
-  document.body.classList.toggle('super-admin-full', state.view === 'integrations');
+  document.body.classList.toggle('super-admin-full', state.view === 'integrations' || state.view === 'partner');
   try {
     if (state.view === 'discover') await renderDiscover(root);
     else if (state.view === 'dining') await renderDining(root);

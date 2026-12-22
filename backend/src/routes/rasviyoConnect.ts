@@ -7,11 +7,15 @@ import {
   ConnectDomainError,
   connectStore,
   createConnectOrder,
+  deleteWebsiteConnection,
   discoverWebsiteConnector,
   getConnectAnalyticsReport,
+  getConnectOperationalTelemetry,
+  getProviderProfile,
   getWebsiteCredentialMetadata,
   pollConnectOrderStatus,
   processIncomingConnectWebhook,
+  PROVIDER_REGISTRY,
   queryUnifiedConnectCatalog,
   recordConnectAudit,
   revokeWebsiteCredentials,
@@ -19,21 +23,67 @@ import {
   setWebsitePublished,
   syncWebsiteConnection,
   testWebsiteIntegration,
+  V4_STATUS_RESOLUTIONS,
+  type V4IntegrationMode,
 } from '../domain/rasviyoConnect.js';
+import { buildSwiggyOAuthPkceFlow } from '../domain/rasviyoConnectAdapters.js';
+import {
+  clearSwiggyMcpSession,
+  createSwiggyPkceChallenge,
+  getSwiggyMcpOverview,
+  invokeSwiggyMcpTool,
+  saveSwiggyMcpSession,
+  updateSwiggyCartContext,
+  type SwiggyMcpServerId,
+} from '../domain/swiggyMcp.js';
 import {
   analyzeAuthorizedApiDocs,
   diagnoseIntegrationError,
   generateIntegrationAdapter,
+  generateIntegrationTestCases,
   getAiProviderStatus,
   suggestFieldMappings,
+  validateCatalogResponseStructure,
 } from '../domain/rasviyoConnectAi.js';
 import { fail, ok, requireAuth } from '../middleware/core.js';
 import { platformDb } from '../store/platformDb.js';
 import { issueKhanaKhajanaPairingCode } from './khanaKhajanaConnect.js';
+import {
+  ENTERPRISE_CAPABILITIES,
+  ENTERPRISE_CONNECTOR_TYPES,
+  ENTERPRISE_INTEGRATION_STATUSES,
+  enterpriseConnectorRegistry,
+  mapConnectCapabilitiesToEnterprise,
+  mapV4ModeToEnterpriseConnectorType,
+  mapV4StatusToEnterpriseStatus,
+  type EnterpriseConnectorType,
+} from '../domain/connectorContract.js';
+import {
+  ENTERPRISE_ORDER_STATES,
+  ENTERPRISE_SYNC_TYPES,
+  acquireSyncLock,
+  appendOutboxEvent,
+  applyCanonicalFieldMapping,
+  checkStaleCatalogGuard,
+  completeSyncCheckpoint,
+  enqueueEnterpriseSyncJob,
+  enterpriseStore,
+  getAiUsageSummary,
+  initOrderLifecycle,
+  pushSystemNotification,
+  recordSyncJobFailure,
+  replayDeadLetterSyncJob,
+  transitionEnterpriseOrderState,
+  validateDeliveryAddressServiceability,
+  type CanonicalFieldMappingRule,
+  type EnterpriseOrderState,
+  type EnterpriseSyncType,
+} from '../domain/enterpriseConnectEngine.js';
 
 export const rasviyoConnectRouter = Router();
 
 const ADMIN_ROLES = ['SUPER_ADMIN', 'OPS_ADMIN'] as const;
+const POS_AND_ADMIN_ROLES = ['SUPER_ADMIN', 'OPS_ADMIN', 'PARTNER_OWNER', 'PARTNER_MANAGER', 'PARTNER_KITCHEN'] as const;
 
 function sanitizeWebsite(w: ReturnType<typeof connectStore.websites.get>) {
   if (!w) return null;
@@ -57,22 +107,62 @@ function handleConnectError(req: Request, res: Response, err: unknown) {
 
 // ==================== 1. SUPER ADMIN WEBSITE CONNECTION DASHBOARD & WIZARD ====================
 
+/** Centralized V4 Provider Registry (14 provider profiles + status resolution guide) */
+rasviyoConnectRouter.get('/admin/connect/providers', requireAuth([...ADMIN_ROLES]), (req, res) => {
+  return ok(req, res, {
+    total: PROVIDER_REGISTRY.length,
+    providers: PROVIDER_REGISTRY,
+    statusResolutions: V4_STATUS_RESOLUTIONS,
+  });
+});
+
+rasviyoConnectRouter.get('/admin/connect/providers/:providerId', requireAuth([...ADMIN_ROLES]), (req, res) => {
+  const profile = getProviderProfile(String(req.params.providerId));
+  if (!profile) return fail(req, res, 404, 'PROVIDER_NOT_FOUND', `Provider "${req.params.providerId}" not found.`);
+  return ok(req, res, profile);
+});
+
+/** Generate OAuth 2.1 + PKCE handshake URL for Official Swiggy Food MCP */
+rasviyoConnectRouter.post('/admin/connect/providers/swiggy/pkce', requireAuth([...ADMIN_ROLES]), (req, res) => {
+  const clientId = String(req.body?.clientId ?? '').trim();
+  const redirectUri = String(req.body?.redirectUri ?? `${req.protocol}://${req.get('host')}/integrations/#connect`).trim();
+  if (!clientId) return fail(req, res, 400, 'CLIENT_ID_REQUIRED', 'Provide your approved Swiggy MCP OAuth clientId.');
+  const flow = buildSwiggyOAuthPkceFlow({ clientId, redirectUri });
+  recordConnectAudit(req.user!.id, req.user!.roles[0] ?? 'SUPER_ADMIN', 'SWIGGY_MCP_PKCE_INITIATED', `Prepared Swiggy Food MCP OAuth 2.1 PKCE handshake for client ${clientId}`);
+  return ok(req, res, flow);
+});
+
+/** V4 Operational Telemetry: Health, Errors, Order Routing, Webhooks, API Usage, Credentials, Audits */
+rasviyoConnectRouter.get('/admin/connect/operations', requireAuth([...ADMIN_ROLES]), (req, res) => {
+  return ok(req, res, getConnectOperationalTelemetry());
+});
+
 /** List all connected restaurant websites (paginated, filterable for 100+ -> 1,000+ scale) */
 rasviyoConnectRouter.get('/admin/connect/websites', requireAuth([...ADMIN_ROLES]), (req, res) => {
   const search = String(req.query.search ?? '').trim().toLowerCase();
   const state = String(req.query.state ?? '').trim();
   const mode = String(req.query.mode ?? '').trim();
+  const integrationMode = String(req.query.integrationMode ?? '').trim();
+  const providerId = String(req.query.providerId ?? '').trim();
+  const v4Status = String(req.query.v4Status ?? '').trim();
   const page = Math.max(1, Number(req.query.page ?? 1));
   const pageSize = Math.min(200, Math.max(1, Number(req.query.pageSize ?? 50)));
 
   let list = Array.from(connectStore.websites.values());
   if (search) {
     list = list.filter(
-      (w) => w.merchantName.toLowerCase().includes(search) || w.websiteUrl.toLowerCase().includes(search) || w.id.includes(search)
+      (w) =>
+        w.merchantName.toLowerCase().includes(search) ||
+        w.websiteUrl.toLowerCase().includes(search) ||
+        w.providerName.toLowerCase().includes(search) ||
+        w.id.includes(search)
     );
   }
   if (state) list = list.filter((w) => w.lifecycleState === state);
   if (mode) list = list.filter((w) => w.connectionMode === mode);
+  if (integrationMode) list = list.filter((w) => w.integrationMode === integrationMode);
+  if (providerId) list = list.filter((w) => w.providerId === providerId);
+  if (v4Status) list = list.filter((w) => w.v4Status === v4Status);
 
   list.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   const total = list.length;
@@ -92,16 +182,76 @@ rasviyoConnectRouter.post('/admin/connect/discover', requireAuth([...ADMIN_ROLES
   }
 });
 
-/** Step 3: Authorize & register website connection (auto-provisions 256-bit credentials for compatible SDK sites; encrypts provider-issued secrets for 3rd-party APIs) */
+/** Step 3: V4 Universal Authorization across all 12 modes & 8 dynamic authentication methods */
 rasviyoConnectRouter.post('/admin/connect/websites', requireAuth([...ADMIN_ROLES]), async (req, res) => {
   const parsed = z
     .object({
       websiteUrl: z.string().url(),
       merchantName: z.string().min(2).optional(),
-      apiKey: z.string().min(4).optional(),
-      apiSecret: z.string().min(8).optional(),
+      providerId: z.string().min(2).optional(),
+      integrationMode: z
+        .enum([
+          'NATIVE_SDK',
+          'SHARED_BACKEND',
+          'OFFICIAL_MCP',
+          'REST_API',
+          'GRAPHQL_API',
+          'WOOCOMMERCE',
+          'SHOPIFY',
+          'CUSTOM_WEBHOOK',
+          'JSON_FEED',
+          'CSV_FEED',
+          'AI_ASSISTED',
+          'REFERRAL_ONLY',
+        ])
+        .optional(),
+      authMethod: z
+        .enum([
+          'NATIVE_PAIRING',
+          'API_KEY',
+          'API_KEY_AND_SECRET',
+          'BEARER_TOKEN',
+          'OAUTH2',
+          'OAUTH2_PKCE',
+          'SIGNED_REQUEST',
+          'SERVICE_ACCOUNT',
+          'NONE',
+        ])
+        .optional(),
+      activationMode: z
+        .enum([
+          'RESTAURANT_INFO_ONLY',
+          'CATALOG_SYNC_ONLY',
+          'CATALOG_AND_LIVE_PRICING',
+          'CATALOG_AND_ORDERING',
+          'FULL_ORDERING_AND_TRACKING',
+          'EXTERNAL_CHECKOUT',
+          'REFERRAL_ORDERING',
+        ])
+        .optional(),
+      apiKey: z.string().min(1).optional(),
+      apiSecret: z.string().min(1).optional(),
+      bearerToken: z.string().min(1).optional(),
+      oauthAccessToken: z.string().min(1).optional(),
+      consumerKey: z.string().min(1).optional(),
+      consumerSecret: z.string().min(1).optional(),
+      serviceAccountJson: z.string().min(1).optional(),
       webhookSecret: z.string().min(8).optional(),
       authorizationGrantCode: z.string().min(4).optional(),
+      mcpEndpoint: z.string().url().optional(),
+      feedUrl: z.string().url().optional(),
+      referralUrl: z.string().url().optional(),
+      customEndpoints: z
+        .object({
+          health: z.string().optional(),
+          catalog: z.string().optional(),
+          quote: z.string().optional(),
+          orders: z.string().optional(),
+          orderStatus: z.string().optional(),
+          graphql: z.string().optional(),
+        })
+        .optional(),
+      customAuthHeaderName: z.string().optional(),
       connectionMode: z.enum(['MULTI_TENANT_HUB', 'SDK_STANDARD', 'CUSTOM_AI_MAPPED']).optional(),
       platformRuntime: z.enum(['khana-khajana-hub', 'node-express', 'nextjs', 'laravel', 'pos-bridge', 'custom']).optional(),
       tenantFilterIds: z.array(z.string()).optional(),
@@ -250,6 +400,15 @@ rasviyoConnectRouter.post('/admin/connect/websites/:id/publish', requireAuth([..
   }
 });
 
+/** Remove a website connection (cleans up duplicate/test entries) */
+rasviyoConnectRouter.delete('/admin/connect/websites/:id', requireAuth([...ADMIN_ROLES]), (req, res) => {
+  try {
+    return ok(req, res, deleteWebsiteConnection(String(req.params.id), req.user!.id));
+  } catch (err) {
+    return handleConnectError(req, res, err);
+  }
+});
+
 /** Reports, Analytics, Health & Audit History */
 rasviyoConnectRouter.get('/admin/connect/reports', requireAuth([...ADMIN_ROLES]), (req, res) => {
   return ok(req, res, getConnectAnalyticsReport());
@@ -342,6 +501,29 @@ rasviyoConnectRouter.post('/admin/connect/ai/diagnose-error', requireAuth([...AD
   return ok(req, res, result);
 });
 
+/** V4 AI Integration Test Case Generator (Section 4) */
+rasviyoConnectRouter.post('/admin/connect/ai/generate-tests', requireAuth([...ADMIN_ROLES]), async (req, res) => {
+  const parsed = z
+    .object({
+      websiteUrl: z.string().url(),
+      merchantName: z.string().min(2),
+      integrationMode: z.string().min(2).default('REST_API'),
+      endpoints: z.record(z.string().optional()).optional(),
+    })
+    .safeParse(req.body);
+  if (!parsed.success) return fail(req, res, 400, 'INVALID_INPUT', 'Provide websiteUrl, merchantName, and integrationMode.');
+  const result = await generateIntegrationTestCases(parsed.data);
+  connectStore.aiSessions.unshift({ id: result.sessionId, websiteId: null, type: 'TEST_GENERATION', result, createdAt: result.generatedAt });
+  return ok(req, res, result);
+});
+
+/** V4 AI Response Structure Validator & Inconsistency Detector (Section 4) */
+rasviyoConnectRouter.post('/admin/connect/ai/validate-response', requireAuth([...ADMIN_ROLES]), (req, res) => {
+  const payload = req.body?.payload;
+  if (payload === undefined) return fail(req, res, 400, 'INVALID_INPUT', 'Provide JSON payload to validate.');
+  return ok(req, res, validateCatalogResponseStructure(payload));
+});
+
 // ==================== 3. REAL-TIME SIGNED WEBHOOK RECEIVER ====================
 
 rasviyoConnectRouter.post('/connect/webhooks/:websiteId', (req, res) => {
@@ -361,16 +543,28 @@ rasviyoConnectRouter.post('/connect/webhooks/:websiteId', (req, res) => {
 
 // ==================== 4. UNIFIED MOBILE APP & CUSTOMER WEBSITE CATALOG + ORDER API ====================
 
-/** Unified Catalog API serving both Rasviyo React Native App and Customer Website */
+/** Unified Catalog API serving both Rasviyo React Native App and Customer Website (Full Geo Hierarchy + V4 Provider Filters) */
 rasviyoConnectRouter.get('/connect/catalog', (req, res) => {
   const catalog = queryUnifiedConnectCatalog({
+    countryCode: req.query.countryCode ? String(req.query.countryCode) : undefined,
+    stateName: req.query.stateName ? String(req.query.stateName) : undefined,
+    districtName: req.query.districtName ? String(req.query.districtName) : undefined,
     pinCode: req.query.pinCode ? String(req.query.pinCode) : undefined,
     cityId: req.query.cityId ? String(req.query.cityId) : undefined,
     cityName: req.query.cityName ? String(req.query.cityName) : undefined,
+    localityName: req.query.localityName ? String(req.query.localityName) : undefined,
     search: req.query.search ? String(req.query.search) : undefined,
     category: req.query.category ? String(req.query.category) : undefined,
     dietLabel: req.query.dietLabel ? String(req.query.dietLabel) : undefined,
     websiteId: req.query.websiteId ? String(req.query.websiteId) : undefined,
+    providerId: req.query.providerId ? String(req.query.providerId) : undefined,
+    integrationMode: req.query.integrationMode ? (String(req.query.integrationMode) as V4IntegrationMode) : undefined,
+    orderingSupported:
+      req.query.orderingSupported === 'true'
+        ? true
+        : req.query.orderingSupported === 'false'
+          ? false
+          : undefined,
     onlyAvailable: req.query.onlyAvailable === 'true',
     includeUnpublished: req.query.includeUnpublished === 'true' && Boolean(req.user?.roles.some((r) => ['SUPER_ADMIN', 'OPS_ADMIN'].includes(r))),
     page: req.query.page ? Number(req.query.page) : 1,
@@ -457,4 +651,477 @@ rasviyoConnectRouter.post('/connect/orders/:orderId/cancel', requireAuth(), asyn
   } catch (err) {
     return handleConnectError(req, res, err);
   }
+});
+
+// ==================== 5. SWIGGY MCP BUILDERS CLUB (FOOD · INSTAMART · DINEOUT · SCENES) + POS ====================
+
+rasviyoConnectRouter.get('/connect/swiggy-mcp/overview', requireAuth([...POS_AND_ADMIN_ROLES]), (req, res) => {
+  return ok(req, res, getSwiggyMcpOverview());
+});
+
+rasviyoConnectRouter.post('/connect/swiggy-mcp/pkce', requireAuth([...POS_AND_ADMIN_ROLES]), (req, res) => {
+  const clientId = String(req.body?.clientId ?? '').trim();
+  const redirectUri = String(req.body?.redirectUri ?? `${req.protocol}://${req.get('host')}/integrations/#swiggy-mcp`).trim();
+  const flow = createSwiggyPkceChallenge({ clientId: clientId || undefined, redirectUri });
+  recordConnectAudit(req.user!.id, req.user!.roles[0] ?? 'SUPER_ADMIN', 'SWIGGY_MCP_PKCE_CREATED', `Generated OAuth 2.1 PKCE challenge for Swiggy MCP`);
+  return ok(req, res, flow);
+});
+
+rasviyoConnectRouter.post('/connect/swiggy-mcp/session', requireAuth([...POS_AND_ADMIN_ROLES]), (req, res) => {
+  const parsed = z
+    .object({
+      clientId: z.string().optional(),
+      redirectUri: z.string().url().optional(),
+      accessToken: z.string().min(6).optional(),
+      environment: z.enum(['LOCALHOST_DEV', 'PRODUCTION_ALLOWLISTED']).optional(),
+      customEndpoints: z
+        .object({
+          food: z.string().url().optional(),
+          instamart: z.string().url().optional(),
+          dineout: z.string().url().optional(),
+          scenes: z.string().url().optional(),
+        })
+        .optional(),
+    })
+    .safeParse(req.body ?? {});
+  if (!parsed.success) {
+    return fail(req, res, 400, 'INVALID_SWIGGY_SESSION', parsed.error.issues.map((i) => i.message).join('; '));
+  }
+  const session = saveSwiggyMcpSession(parsed.data);
+  recordConnectAudit(req.user!.id, req.user!.roles[0] ?? 'SUPER_ADMIN', 'SWIGGY_MCP_SESSION_SAVED', `Updated Swiggy MCP OAuth 2.1 session (authorized=${session.authorized}, env=${session.environment})`);
+  return ok(req, res, session);
+});
+
+rasviyoConnectRouter.delete('/connect/swiggy-mcp/session', requireAuth([...POS_AND_ADMIN_ROLES]), (req, res) => {
+  const session = clearSwiggyMcpSession();
+  recordConnectAudit(req.user!.id, req.user!.roles[0] ?? 'SUPER_ADMIN', 'SWIGGY_MCP_SESSION_CLEARED', 'Cleared Swiggy MCP OAuth 2.1 token from encrypted vault');
+  return ok(req, res, session);
+});
+
+rasviyoConnectRouter.post('/connect/swiggy-mcp/cart-context', requireAuth([...POS_AND_ADMIN_ROLES]), (req, res) => {
+  const patch = req.body ?? {};
+  const updated = updateSwiggyCartContext({
+    selectedAddressId: patch.selectedAddressId !== undefined ? (patch.selectedAddressId ? String(patch.selectedAddressId) : null) : undefined,
+    selectedRestaurantId: patch.selectedRestaurantId !== undefined ? (patch.selectedRestaurantId ? String(patch.selectedRestaurantId) : null) : undefined,
+    activeCartId: patch.activeCartId !== undefined ? (patch.activeCartId ? String(patch.activeCartId) : null) : undefined,
+    activeOrderId: patch.activeOrderId !== undefined ? (patch.activeOrderId ? String(patch.activeOrderId) : null) : undefined,
+    activeBookingId: patch.activeBookingId !== undefined ? (patch.activeBookingId ? String(patch.activeBookingId) : null) : undefined,
+    paymentState: patch.paymentState ?? undefined,
+  });
+  return ok(req, res, updated);
+});
+
+rasviyoConnectRouter.post('/connect/swiggy-mcp/invoke', requireAuth([...POS_AND_ADMIN_ROLES]), async (req, res) => {
+  const parsed = z
+    .object({
+      serverId: z.enum(['food', 'instamart', 'dineout', 'scenes']),
+      toolName: z.string().min(2),
+      args: z.record(z.unknown()).optional(),
+      overrideEndpoint: z.string().url().optional(),
+    })
+    .safeParse(req.body ?? {});
+  if (!parsed.success) {
+    return fail(req, res, 400, 'INVALID_MCP_CALL', 'Provide valid serverId (food|instamart|dineout|scenes) and toolName.');
+  }
+  try {
+    const result = await invokeSwiggyMcpTool({
+      serverId: parsed.data.serverId as SwiggyMcpServerId,
+      toolName: parsed.data.toolName,
+      args: parsed.data.args,
+      overrideEndpoint: parsed.data.overrideEndpoint,
+    });
+    recordConnectAudit(
+      req.user!.id,
+      req.user!.roles[0] ?? 'SUPER_ADMIN',
+      'SWIGGY_MCP_TOOL_INVOKED',
+      `Swiggy MCP ${parsed.data.serverId}.${parsed.data.toolName} -> ok=${result.ok} (HTTP ${result.httpStatus}, ${result.latencyMs}ms)`
+    );
+    return ok(req, res, result, result.ok ? 200 : result.httpStatus === 401 ? 401 : 200);
+  } catch (err) {
+    return handleConnectError(req, res, err);
+  }
+});
+
+// ==================== 6. ENTERPRISE CONNECTOR REGISTRY, 17-CAPABILITY MATRIX & VERSIONING ====================
+
+rasviyoConnectRouter.get('/admin/connect/connectors', requireAuth([...ADMIN_ROLES]), (req, res) => {
+  const plugins = enterpriseConnectorRegistry.list();
+  return ok(req, res, {
+    total: plugins.length,
+    connectorTypes: ENTERPRISE_CONNECTOR_TYPES,
+    allCapabilities: ENTERPRISE_CAPABILITIES,
+    allStatuses: ENTERPRISE_INTEGRATION_STATUSES,
+    connectors: plugins,
+  });
+});
+
+rasviyoConnectRouter.post('/admin/connect/connectors/:connectorType/version', requireAuth([...ADMIN_ROLES]), (req, res) => {
+  const connectorType = String(req.params.connectorType) as EnterpriseConnectorType;
+  if (!ENTERPRISE_CONNECTOR_TYPES.includes(connectorType)) {
+    return fail(req, res, 404, 'CONNECTOR_NOT_FOUND', `Unknown connector type '${connectorType}'.`);
+  }
+  const parsed = z.object({ version: z.string().min(1), releaseNotes: z.string().optional() }).safeParse(req.body ?? {});
+  if (!parsed.success) return fail(req, res, 400, 'INVALID_VERSION', 'Provide version string (e.g. 1.2.0).');
+  const updated = enterpriseConnectorRegistry.setActiveVersion(connectorType, parsed.data.version, parsed.data.releaseNotes);
+  recordConnectAudit(req.user!.id, req.user!.roles[0] ?? 'SUPER_ADMIN', 'CONNECTOR_VERSION_UPDATED', `${connectorType} -> v${updated.activeVersion}`);
+  return ok(req, res, updated);
+});
+
+rasviyoConnectRouter.patch('/admin/connect/connectors/:connectorType/lifecycle', requireAuth([...ADMIN_ROLES]), (req, res) => {
+  const connectorType = String(req.params.connectorType) as EnterpriseConnectorType;
+  if (!ENTERPRISE_CONNECTOR_TYPES.includes(connectorType)) {
+    return fail(req, res, 404, 'CONNECTOR_NOT_FOUND', `Unknown connector type '${connectorType}'.`);
+  }
+  const parsed = z.object({ lifecycleStatus: z.enum(['ACTIVE', 'BETA', 'DEPRECATED', 'DISABLED']) }).safeParse(req.body ?? {});
+  if (!parsed.success) return fail(req, res, 400, 'INVALID_LIFECYCLE', 'Provide lifecycleStatus (ACTIVE|BETA|DEPRECATED|DISABLED).');
+  const updated = enterpriseConnectorRegistry.setLifecycleStatus(connectorType, parsed.data.lifecycleStatus);
+  recordConnectAudit(req.user!.id, req.user!.roles[0] ?? 'SUPER_ADMIN', 'CONNECTOR_LIFECYCLE_UPDATED', `${connectorType} -> ${updated.lifecycleStatus}`);
+  return ok(req, res, updated);
+});
+
+rasviyoConnectRouter.get('/admin/connect/capabilities-matrix', requireAuth([...ADMIN_ROLES]), (req, res) => {
+  const websites = Array.from(connectStore.websites.values()).map((w) => ({
+    websiteId: w.id,
+    merchantName: w.merchantName,
+    websiteUrl: w.websiteUrl,
+    connectorType: mapV4ModeToEnterpriseConnectorType(w.integrationMode, w.platformRuntime),
+    enterpriseStatus: mapV4StatusToEnterpriseStatus(w.v4Status, {
+      orderingSupported: w.capabilities.orderCreate,
+      activationMode: w.activationMode,
+    }),
+    capabilities: mapConnectCapabilitiesToEnterprise(w.capabilities as unknown as Record<string, boolean | undefined>),
+  }));
+  return ok(req, res, {
+    allCapabilities: ENTERPRISE_CAPABILITIES,
+    totalWebsites: websites.length,
+    websites,
+    connectorPlugins: enterpriseConnectorRegistry.list().map((p) => ({
+      connectorType: p.connectorType,
+      displayName: p.displayName,
+      activeVersion: p.activeVersion,
+      lifecycleStatus: p.lifecycleStatus,
+      capabilities: ENTERPRISE_CAPABILITIES.reduce<Record<string, boolean>>((acc, cap) => {
+        acc[cap] = p.capabilities.includes(cap);
+        return acc;
+      }, {}),
+    })),
+  });
+});
+
+// ==================== 7. CANONICAL FIELD MAPPINGS & IMPORT REVIEW QUEUE ====================
+
+rasviyoConnectRouter.get('/admin/connect/field-mappings', requireAuth([...ADMIN_ROLES]), (req, res) => {
+  const connectorId = req.query.connectorId ? String(req.query.connectorId) : null;
+  let rules = Array.from(enterpriseStore.fieldMappings.values());
+  if (connectorId) rules = rules.filter((r) => r.connectorId === connectorId);
+  return ok(req, res, { total: rules.length, rules });
+});
+
+rasviyoConnectRouter.post('/admin/connect/field-mappings', requireAuth([...ADMIN_ROLES]), (req, res) => {
+  const parsed = z
+    .object({
+      connectorId: z.string().min(2),
+      schemaVersion: z.string().default('1.0'),
+      entityType: z.enum(['RESTAURANT', 'BRANCH', 'CATEGORY', 'MENU_ITEM', 'ORDER']),
+      sourcePath: z.string().min(1),
+      targetField: z.string().min(1),
+      transformType: z.enum(['DIRECT', 'NESTED', 'ARRAY', 'ENUM', 'CURRENCY_MINOR', 'BOOLEAN', 'NUMBER']).default('DIRECT'),
+      transformConfig: z.record(z.unknown()).optional(),
+      required: z.boolean().default(false),
+      aiSuggested: z.boolean().default(false),
+    })
+    .safeParse(req.body ?? {});
+  if (!parsed.success) return fail(req, res, 400, 'INVALID_MAPPING_RULE', parsed.error.issues.map((i) => i.message).join('; '));
+  const now = new Date().toISOString();
+  const rule: CanonicalFieldMappingRule = {
+    id: `fm_${crypto.randomBytes(5).toString('hex')}`,
+    ...parsed.data,
+    transformConfig: parsed.data.transformConfig as CanonicalFieldMappingRule['transformConfig'],
+    reviewStatus: parsed.data.aiSuggested ? 'PENDING_REVIEW' : 'APPROVED',
+    reviewedBy: parsed.data.aiSuggested ? undefined : req.user!.id,
+    createdAt: now,
+    updatedAt: now,
+  };
+  enterpriseStore.fieldMappings.set(rule.id, rule);
+  recordConnectAudit(req.user!.id, req.user!.roles[0] ?? 'SUPER_ADMIN', 'FIELD_MAPPING_CREATED', `${rule.connectorId}: ${rule.sourcePath} -> ${rule.targetField}`);
+  return ok(req, res, rule, 201);
+});
+
+rasviyoConnectRouter.post('/admin/connect/field-mappings/:id/review', requireAuth([...ADMIN_ROLES]), (req, res) => {
+  const rule = enterpriseStore.fieldMappings.get(String(req.params.id));
+  if (!rule) return fail(req, res, 404, 'MAPPING_NOT_FOUND', 'Field mapping rule not found.');
+  const parsed = z.object({ decision: z.enum(['APPROVED', 'REJECTED']) }).safeParse(req.body ?? {});
+  if (!parsed.success) return fail(req, res, 400, 'INVALID_DECISION', 'Provide decision APPROVED or REJECTED.');
+  rule.reviewStatus = parsed.data.decision;
+  rule.reviewedBy = req.user!.id;
+  rule.updatedAt = new Date().toISOString();
+  return ok(req, res, rule);
+});
+
+rasviyoConnectRouter.post('/admin/connect/field-mappings/apply', requireAuth([...ADMIN_ROLES]), (req, res) => {
+  const parsed = z
+    .object({
+      integrationId: z.string().min(2),
+      tenantId: z.string().default('ten_rasviyo'),
+      connectorId: z.string().optional(),
+      entityType: z.enum(['RESTAURANT', 'BRANCH', 'CATEGORY', 'MENU_ITEM', 'ORDER']).default('MENU_ITEM'),
+      records: z.array(z.record(z.unknown())).min(1),
+    })
+    .safeParse(req.body ?? {});
+  if (!parsed.success) return fail(req, res, 400, 'INVALID_IMPORT_BATCH', 'Provide integrationId and records array.');
+  const result = applyCanonicalFieldMapping(parsed.data);
+  return ok(req, res, result);
+});
+
+rasviyoConnectRouter.get('/admin/connect/import-review-queue', requireAuth([...ADMIN_ROLES]), (req, res) => {
+  const status = req.query.status ? String(req.query.status) : null;
+  let items = Array.from(enterpriseStore.importReviewQueue.values());
+  if (status) items = items.filter((i) => i.status === status);
+  items.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  return ok(req, res, { total: items.length, pending: items.filter((i) => i.status === 'PENDING_REVIEW').length, items });
+});
+
+rasviyoConnectRouter.post('/admin/connect/import-review-queue/:id/resolve', requireAuth([...ADMIN_ROLES]), (req, res) => {
+  const item = enterpriseStore.importReviewQueue.get(String(req.params.id));
+  if (!item) return fail(req, res, 404, 'REVIEW_ITEM_NOT_FOUND', 'Import review item not found.');
+  const parsed = z
+    .object({
+      status: z.enum(['APPROVED_FIXED', 'DISMISSED']),
+      resolutionNote: z.string().optional(),
+    })
+    .safeParse(req.body ?? {});
+  if (!parsed.success) return fail(req, res, 400, 'INVALID_RESOLUTION', 'Provide status APPROVED_FIXED or DISMISSED.');
+  item.status = parsed.data.status;
+  item.resolvedBy = req.user!.id;
+  item.resolutionNote = parsed.data.resolutionNote ?? '';
+  item.updatedAt = new Date().toISOString();
+  return ok(req, res, item);
+});
+
+// ==================== 8. LIVE SYNC MONITOR, CHECKPOINTS, DLQ REPLAY & TRANSACTIONAL OUTBOX ====================
+
+rasviyoConnectRouter.get('/admin/connect/sync/monitor', requireAuth([...ADMIN_ROLES]), (req, res) => {
+  const jobs = Array.from(enterpriseStore.syncJobs.values()).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const checkpoints = Array.from(enterpriseStore.syncCheckpoints.values());
+  const outbox = Array.from(enterpriseStore.outboxEvents.values()).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  return ok(req, res, {
+    syncTypes: ENTERPRISE_SYNC_TYPES,
+    summary: {
+      totalJobs: jobs.length,
+      queued: jobs.filter((j) => j.state === 'QUEUED').length,
+      running: jobs.filter((j) => j.state === 'RUNNING').length,
+      completed: jobs.filter((j) => j.state === 'COMPLETED').length,
+      retrying: jobs.filter((j) => j.state === 'RETRY_SCHEDULED').length,
+      deadLetter: jobs.filter((j) => j.state === 'DEAD_LETTER').length,
+      pendingOutbox: outbox.filter((o) => o.status === 'PENDING' || o.status === 'FAILED').length,
+    },
+    checkpoints,
+    jobs: jobs.slice(0, 100),
+    outbox: outbox.slice(0, 100),
+  });
+});
+
+rasviyoConnectRouter.post('/admin/connect/sync/enqueue', requireAuth([...ADMIN_ROLES]), async (req, res) => {
+  const parsed = z
+    .object({
+      integrationId: z.string().min(2),
+      syncType: z.enum(ENTERPRISE_SYNC_TYPES).default('INCREMENTAL'),
+      priority: z.enum(['HIGH', 'NORMAL', 'LOW']).default('NORMAL'),
+      executeNow: z.boolean().default(false),
+    })
+    .safeParse(req.body ?? {});
+  if (!parsed.success) return fail(req, res, 400, 'INVALID_SYNC_JOB', parsed.error.issues.map((i) => i.message).join('; '));
+
+  const job = enqueueEnterpriseSyncJob({
+    integrationId: parsed.data.integrationId,
+    syncType: parsed.data.syncType as EnterpriseSyncType,
+    priority: parsed.data.priority,
+    triggeredBy: req.user!.id,
+  });
+
+  if (parsed.data.executeNow && connectStore.websites.has(parsed.data.integrationId)) {
+    const lock = acquireSyncLock(parsed.data.integrationId, parsed.data.syncType, req.user!.id);
+    if (!lock.acquired) {
+      return fail(req, res, 409, 'SYNC_LOCKED', 'A synchronization lock is already active for this integration.');
+    }
+    job.state = 'RUNNING';
+    job.startedAt = new Date().toISOString();
+    try {
+      const syncRes = await syncWebsiteConnection(parsed.data.integrationId, { actorId: req.user!.id });
+      job.state = 'COMPLETED';
+      job.recordsProcessed = syncRes.itemsSynced;
+      job.completedAt = new Date().toISOString();
+      completeSyncCheckpoint({
+        integrationId: parsed.data.integrationId,
+        syncType: parsed.data.syncType,
+        cursorToken: `cur_${Date.now()}`,
+        recordsSynced: syncRes.itemsSynced,
+      });
+    } catch (err) {
+      recordSyncJobFailure(job.id, (err as Error).message);
+    }
+  }
+  return ok(req, res, job, 201);
+});
+
+rasviyoConnectRouter.post('/admin/connect/sync/jobs/:jobId/replay', requireAuth([...ADMIN_ROLES]), (req, res) => {
+  try {
+    const replayed = replayDeadLetterSyncJob(String(req.params.jobId), req.user!.id);
+    return ok(req, res, replayed);
+  } catch (err) {
+    return fail(req, res, 404, 'JOB_NOT_FOUND', (err as Error).message);
+  }
+});
+
+rasviyoConnectRouter.get('/admin/connect/sync/stale-check/:integrationId', requireAuth([...ADMIN_ROLES]), (req, res) => {
+  const maxMin = req.query.maxMinutes ? Number(req.query.maxMinutes) : undefined;
+  return ok(req, res, checkStaleCatalogGuard(String(req.params.integrationId), maxMin));
+});
+
+rasviyoConnectRouter.post('/admin/connect/outbox/process', requireAuth([...ADMIN_ROLES]), (req, res) => {
+  return ok(req, res, enterpriseStore.processDueOutboxEvents());
+});
+
+// ==================== 9. 20-STATE ORDER LIFECYCLE & FORWARDING ATTEMPTS ====================
+
+rasviyoConnectRouter.get('/admin/connect/order-lifecycles', requireAuth([...ADMIN_ROLES]), (req, res) => {
+  const state = req.query.state ? String(req.query.state) : null;
+  let lifecycles = Array.from(enterpriseStore.orderLifecycles.values());
+  if (state) lifecycles = lifecycles.filter((l) => l.state === state);
+  lifecycles.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  return ok(req, res, {
+    supportedStates: ENTERPRISE_ORDER_STATES,
+    total: lifecycles.length,
+    manualReviewCount: lifecycles.filter((l) => l.state === 'MANUAL_REVIEW_REQUIRED').length,
+    failedCount: lifecycles.filter((l) => l.state === 'FORWARDING_FAILED' || l.state === 'PAYMENT_FAILED').length,
+    lifecycles: lifecycles.slice(0, 100),
+    forwardingAttempts: enterpriseStore.forwardingAttempts.slice(0, 100),
+  });
+});
+
+rasviyoConnectRouter.post('/admin/connect/order-lifecycles', requireAuth([...ADMIN_ROLES]), (req, res) => {
+  const parsed = z
+    .object({
+      orderId: z.string().min(2),
+      tenantId: z.string().default('ten_rasviyo'),
+      integrationId: z.string().min(2),
+      branchId: z.string().min(1),
+      initialState: z.enum(ENTERPRISE_ORDER_STATES).optional(),
+    })
+    .safeParse(req.body ?? {});
+  if (!parsed.success) return fail(req, res, 400, 'INVALID_ORDER_LIFECYCLE', 'Provide orderId, integrationId, and branchId.');
+  const lc = initOrderLifecycle({ ...parsed.data, actorId: req.user!.id });
+  appendOutboxEvent({
+    aggregateType: 'ORDER',
+    aggregateId: lc.orderId,
+    eventType: 'ORDER_LIFECYCLE_INITIALIZED',
+    idempotencyKey: `obx_init_${lc.orderId}`,
+    payload: { orderId: lc.orderId, integrationId: lc.integrationId, state: lc.state },
+  });
+  return ok(req, res, lc, 201);
+});
+
+rasviyoConnectRouter.post('/admin/connect/order-lifecycles/:orderId/transition', requireAuth([...ADMIN_ROLES]), (req, res) => {
+  const parsed = z
+    .object({
+      toState: z.enum(ENTERPRISE_ORDER_STATES),
+      note: z.string().default('Manual admin state transition'),
+      externalEventId: z.string().optional(),
+      externalStatus: z.string().optional(),
+    })
+    .safeParse(req.body ?? {});
+  if (!parsed.success) return fail(req, res, 400, 'INVALID_STATE', 'Provide valid toState from 20-state order machine.');
+  const tr = transitionEnterpriseOrderState({
+    orderId: String(req.params.orderId),
+    toState: parsed.data.toState as EnterpriseOrderState,
+    actorId: req.user!.id,
+    actorRole: req.user!.roles[0] ?? 'SUPER_ADMIN',
+    note: parsed.data.note,
+    externalEventId: parsed.data.externalEventId,
+    externalStatus: parsed.data.externalStatus,
+  });
+  if (!tr.ok) return fail(req, res, tr.code === 'ORDER_NOT_FOUND' ? 404 : 409, tr.code, tr.error);
+  return ok(req, res, tr);
+});
+
+// ==================== 10. GEOGRAPHIC SERVICE AREAS, AI USAGE & SYSTEM NOTIFICATIONS ====================
+
+rasviyoConnectRouter.get('/admin/connect/service-areas', requireAuth([...ADMIN_ROLES]), (req, res) => {
+  return ok(req, res, Array.from(enterpriseStore.serviceAreas.values()));
+});
+
+rasviyoConnectRouter.put('/admin/connect/service-areas/:branchId', requireAuth([...ADMIN_ROLES]), (req, res) => {
+  const branchId = String(req.params.branchId);
+  const parsed = z
+    .object({
+      restaurantMasterId: z.string().default(branchId),
+      countryCode: z.string().default('IN'),
+      stateName: z.string().min(2),
+      cityName: z.string().min(2),
+      centerLat: z.number(),
+      centerLng: z.number(),
+      deliveryRadiusKm: z.number().min(0.5).max(100),
+      serviceablePinCodes: z.array(z.string()).default([]),
+      holidayDates: z.array(z.string()).default([]),
+      prepTimeMinutes: z.number().int().min(5).max(180).default(20),
+      deliveryEnabled: z.boolean().default(true),
+      pickupEnabled: z.boolean().default(true),
+    })
+    .safeParse(req.body ?? {});
+  if (!parsed.success) return fail(req, res, 400, 'INVALID_SERVICE_AREA', parsed.error.issues.map((i) => i.message).join('; '));
+  const area = {
+    id: `sa_${branchId}`,
+    branchId,
+    ...parsed.data,
+    openingHours: [],
+    updatedAt: new Date().toISOString(),
+  };
+  enterpriseStore.serviceAreas.set(area.id, area);
+  return ok(req, res, area);
+});
+
+rasviyoConnectRouter.post('/connect/serviceability/validate', (req, res) => {
+  const parsed = z
+    .object({
+      branchId: z.string().min(1),
+      pinCode: z.string().optional(),
+      lat: z.number().optional(),
+      lng: z.number().optional(),
+      dateIso: z.string().optional(),
+    })
+    .safeParse(req.body ?? {});
+  if (!parsed.success) return fail(req, res, 400, 'INVALID_ADDRESS_CHECK', 'Provide branchId and optional pinCode/lat/lng.');
+  return ok(req, res, validateDeliveryAddressServiceability(parsed.data));
+});
+
+rasviyoConnectRouter.get('/admin/connect/ai/usage', requireAuth([...ADMIN_ROLES]), (req, res) => {
+  return ok(req, res, getAiUsageSummary());
+});
+
+rasviyoConnectRouter.get('/admin/connect/notifications', requireAuth([...ADMIN_ROLES]), (req, res) => {
+  return ok(req, res, {
+    unread: enterpriseStore.notifications.filter((n) => !n.acknowledged).length,
+    notifications: enterpriseStore.notifications,
+  });
+});
+
+rasviyoConnectRouter.post('/admin/connect/notifications', requireAuth([...ADMIN_ROLES]), (req, res) => {
+  const parsed = z
+    .object({
+      severity: z.enum(['INFO', 'WARNING', 'CRITICAL']).default('INFO'),
+      category: z.string().min(2),
+      title: z.string().min(2),
+      message: z.string().min(2),
+      relatedEntityId: z.string().nullable().default(null),
+    })
+    .safeParse(req.body ?? {});
+  if (!parsed.success) return fail(req, res, 400, 'INVALID_NOTIFICATION', 'Provide category, title, and message.');
+  return ok(req, res, pushSystemNotification(parsed.data), 201);
+});
+
+rasviyoConnectRouter.post('/admin/connect/notifications/:id/acknowledge', requireAuth([...ADMIN_ROLES]), (req, res) => {
+  const n = enterpriseStore.notifications.find((item) => item.id === String(req.params.id));
+  if (!n) return fail(req, res, 404, 'NOTIFICATION_NOT_FOUND', 'Notification not found.');
+  n.acknowledged = true;
+  return ok(req, res, n);
 });
