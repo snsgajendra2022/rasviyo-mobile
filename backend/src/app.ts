@@ -13,6 +13,7 @@ import { platformAdminRouter } from './routes/platformAdmin.js';
 import { publicRouter } from './routes/public.js';
 import { rasviyoConnectRouter } from './routes/rasviyoConnect.js';
 import { riderRouter } from './routes/rider.js';
+import { deliveryRouter } from './routes/delivery.js';
 
 export function createApp() {
   const app = express();
@@ -58,6 +59,7 @@ export function createApp() {
   v1.use(diningRouter);
   v1.use(partnerRouter);
   v1.use(riderRouter);
+  v1.use(deliveryRouter);
   v1.use(opsRouter);
   v1.use(platformAdminRouter);
   v1.use(marketplaceRouter);

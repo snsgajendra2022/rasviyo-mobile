@@ -33,6 +33,7 @@ export default function OrderDetailScreen() {
   const { locale } = useApp();
 
   const [order, setOrder] = useState<any>(null);
+  const [tracking, setTracking] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [rating, setRating] = useState(5);
   const [comment, setComment] = useState('');
@@ -42,8 +43,12 @@ export default function OrderDetailScreen() {
     async (silent = false) => {
       if (!silent) setLoading(true);
       try {
-        const data = await apiRequest<any>(`/orders/${id}`);
+        const [data, trackSnap] = await Promise.all([
+          apiRequest<any>(`/orders/${id}`),
+          apiRequest<any>(`/orders/${id}/tracking`).catch(() => null),
+        ]);
         setOrder(data);
+        if (trackSnap) setTracking(trackSnap);
       } catch {
         // ignore
       } finally {
@@ -174,18 +179,33 @@ export default function OrderDetailScreen() {
               <Ionicons name="bicycle" size={20} color={colors.primary} />
               <View style={{ flex: 1 }}>
                 <Text style={s.riderName}>{t(locale, 'riderLabel', { name: order.assignedRiderName })}</Text>
-                <Text style={s.sub}>{t(locale, 'deliveryStateLabel', { state: order.deliveryState })}</Text>
-                {order.riderLastLocation && (
+                <Text style={s.sub}>
+                  {tracking?.deliveryStatus || order.deliveryState}
+                  {tracking?.trackingActive && tracking?.eta
+                    ? ` · ETA ${tracking.eta.minMinutes}-${tracking.eta.maxMinutes} min`
+                    : ''}
+                  {tracking?.route?.remainingDistanceMeters
+                    ? ` · ${(tracking.route.remainingDistanceMeters / 1000).toFixed(2)} km left`
+                    : ''}
+                </Text>
+                {tracking?.trackingActive === false ? (
                   <Text style={[s.sub, { marginTop: 4 }]}>
-                    📍 Live GPS: {Number(order.riderLastLocation.lat).toFixed(5)}, {Number(order.riderLastLocation.lng).toFixed(5)} · Updated{' '}
-                    {new Date(order.riderLastLocation.updatedAt).toLocaleTimeString()}
+                    Live rider GPS sharing ended upon order completion.
                   </Text>
-                )}
+                ) : (tracking?.riderLocation || order.riderLastLocation) ? (
+                  <Text style={[s.sub, { marginTop: 4 }]}>
+                    📍 Actual GPS: {Number((tracking?.riderLocation || order.riderLastLocation).lat).toFixed(5)},{' '}
+                    {Number((tracking?.riderLocation || order.riderLastLocation).lng).toFixed(5)} ·{' '}
+                    {tracking?.riderLocation?.isStale ? 'Stale' : 'Live'} · Updated{' '}
+                    {new Date((tracking?.riderLocation?.recordedAt || order.riderLastLocation?.updatedAt)).toLocaleTimeString()}
+                  </Text>
+                ) : null}
               </View>
-              {order.riderLastLocation && (
+              {tracking?.trackingActive !== false && (tracking?.riderLocation || order.riderLastLocation) && (
                 <Pressable
                   onPress={() => {
-                    const url = `https://www.google.com/maps?q=${order.riderLastLocation.lat},${order.riderLastLocation.lng}`;
+                    const pt = tracking?.riderLocation || order.riderLastLocation;
+                    const url = `https://www.google.com/maps?q=${pt.lat},${pt.lng}`;
                     if (Platform.OS === 'web' && typeof window !== 'undefined') {
                       window.open(url, '_blank', 'noopener,noreferrer');
                     } else {

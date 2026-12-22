@@ -20,7 +20,66 @@ export default function AddressesScreen() {
   const [label, setLabel] = useState<'Home' | 'Work' | 'Other'>('Home');
   const [line1, setLine1] = useState('');
   const [landmark, setLandmark] = useState('');
+  const [apartmentGate, setApartmentGate] = useState('');
+  const [instructions, setInstructions] = useState('');
   const [zoneId, setZoneId] = useState('zone_gwl_central');
+  const [lat, setLat] = useState(26.2124);
+  const [lng, setLng] = useState(78.1772);
+  const [gpsBanner, setGpsBanner] = useState<string | null>(null);
+  const [suggestions, setSuggestions] = useState<any[]>([]);
+
+  const detectGps = () => {
+    const geo = typeof navigator !== 'undefined' ? (navigator as any).geolocation : null;
+    if (!geo) {
+      setGpsBanner('GPS is unavailable on this device. Search your address or enter coordinates manually.');
+      return;
+    }
+    setGpsBanner('Requesting precise location to verify delivery zone & drop-off pin...');
+    geo.getCurrentPosition(
+      async (pos: any) => {
+        try {
+          const detected = await apiRequest<any>('/location/detect', {
+            method: 'POST',
+            body: {
+              lat: pos.coords.latitude,
+              lng: pos.coords.longitude,
+              accuracyMeters: pos.coords.accuracy ?? 15,
+              recordedAt: new Date(pos.timestamp || Date.now()).toISOString(),
+            },
+          });
+          setLat(detected.lat);
+          setLng(detected.lng);
+          if (detected.geocoded?.formattedAddress) setLine1(detected.geocoded.formattedAddress);
+          if (detected.zone?.id) setZoneId(detected.zone.id);
+          setGpsBanner(
+            detected.serviceable
+              ? `GPS verified (±${Math.round(detected.accuracyMeters)}m) · ${detected.zone?.name || 'Serviceable'}`
+              : detected.warning || 'Outside active delivery zone — choose a serviceable address.'
+          );
+        } catch (err: any) {
+          setGpsBanner(err.message || 'Unable to reverse geocode GPS pin.');
+        }
+      },
+      () => {
+        setGpsBanner('Location permission denied. Search your locality below or enter your address manually.');
+      },
+      { enableHighAccuracy: true, timeout: 8000 }
+    );
+  };
+
+  const handleAddressSearch = async (text: string) => {
+    setLine1(text);
+    if (text.trim().length < 2) {
+      setSuggestions([]);
+      return;
+    }
+    try {
+      const res = await apiRequest<{ suggestions: any[] }>(`/location/autocomplete?q=${encodeURIComponent(text.trim())}`);
+      setSuggestions(res.suggestions ?? []);
+    } catch {
+      setSuggestions([]);
+    }
+  };
 
   const saveNew = async () => {
     if (line1.trim().length < 4) {
@@ -33,9 +92,13 @@ export default function AddressesScreen() {
         body: {
           label,
           line1: line1.trim(),
+          apartmentGate: apartmentGate.trim() || undefined,
           landmark: landmark.trim() || undefined,
+          instructions: instructions.trim() || undefined,
           city: zoneId === 'zone_datia_core' ? 'Datia' : 'Gwalior',
           zoneId,
+          lat,
+          lng,
         },
       });
       await refreshAddresses();
@@ -43,6 +106,10 @@ export default function AddressesScreen() {
       setAdding(false);
       setLine1('');
       setLandmark('');
+      setApartmentGate('');
+      setInstructions('');
+      setSuggestions([]);
+      setGpsBanner(null);
     } catch (e: any) {
       Alert.alert(t(locale, 'couldNotSaveAddress'), e.message);
     }
@@ -96,10 +163,43 @@ export default function AddressesScreen() {
               ))}
             </View>
 
+            <View style={{ marginTop: 10 }}>
+              <PrimaryButton label="📍 Detect My GPS Location" variant="secondary" onPress={detectGps} />
+            </View>
+            {gpsBanner && (
+              <Text style={[s.sub, { marginTop: 8, color: colors.primary, fontWeight: '700' }]}>{gpsBanner}</Text>
+            )}
+
             <TextInput
               value={line1}
-              onChangeText={setLine1}
+              onChangeText={handleAddressSearch}
               placeholder={t(locale, 'addressLinePlaceholder')}
+              placeholderTextColor={colors.inkMuted}
+              style={s.input}
+            />
+            {suggestions.length > 0 && (
+              <View style={{ marginTop: 6, gap: 6 }}>
+                {suggestions.slice(0, 4).map((sg) => (
+                  <Pressable
+                    key={sg.placeId}
+                    onPress={() => {
+                      setLine1(sg.label);
+                      setLat(sg.lat);
+                      setLng(sg.lng);
+                      setSuggestions([]);
+                      setGpsBanner(`Selected pin: ${sg.lat.toFixed(5)}, ${sg.lng.toFixed(5)}`);
+                    }}
+                    style={[s.pill, { borderRadius: radius.sm }]}
+                  >
+                    <Text style={s.pillTxt}>{sg.label}</Text>
+                  </Pressable>
+                ))}
+              </View>
+            )}
+            <TextInput
+              value={apartmentGate}
+              onChangeText={setApartmentGate}
+              placeholder="House / Flat / Floor / Gate (optional)"
               placeholderTextColor={colors.inkMuted}
               style={s.input}
             />
@@ -107,6 +207,13 @@ export default function AddressesScreen() {
               value={landmark}
               onChangeText={setLandmark}
               placeholder={t(locale, 'landmarkPlaceholder')}
+              placeholderTextColor={colors.inkMuted}
+              style={s.input}
+            />
+            <TextInput
+              value={instructions}
+              onChangeText={setInstructions}
+              placeholder="Delivery instructions (e.g. Ring bell / Leave at gate)"
               placeholderTextColor={colors.inkMuted}
               style={s.input}
             />

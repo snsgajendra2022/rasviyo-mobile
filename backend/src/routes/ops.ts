@@ -6,6 +6,9 @@ import { postOrderCaptureJournal, postRefundJournal } from '../domain/ledger.js'
 import { transitionOrder } from '../domain/stateMachines.js';
 import { fail, ok, recordAudit, requireAuth } from '../middleware/core.js';
 import { db } from '../store/db.js';
+import { connectStore, setWebsitePublished } from '../domain/rasviyoConnect.js';
+
+export const hiddenOutletIds = new Set<string>();
 
 export const opsRouter = Router();
 
@@ -31,6 +34,116 @@ opsRouter.get('/ops/dashboard', requireAuth(['OPS_ADMIN', 'DISPATCH', 'SUPPORT',
 opsRouter.get('/ops/orders', requireAuth(['OPS_ADMIN', 'DISPATCH', 'SUPPORT']), (req, res) => {
   const list = Array.from(db.orders.values()).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   return ok(req, res, list);
+});
+
+opsRouter.get('/ops/restaurants', requireAuth(['OPS_ADMIN', 'SUPER_ADMIN']), (req, res) => {
+  const menuCountByOutlet = new Map<string, number>();
+  for (const item of db.menuItems.values()) {
+    menuCountByOutlet.set(item.outletId, (menuCountByOutlet.get(item.outletId) ?? 0) + 1);
+  }
+
+  const connected = Array.from(connectStore.websites.values()).map((w) => ({
+    id: w.id,
+    merchantName: w.merchantName,
+    websiteUrl: w.websiteUrl,
+    activationMode: w.activationMode || 'NATIVE_CONNECT',
+    orderingSupported: w.orderingSupported,
+    syncedItemsCount: w.syncedItemsCount || menuCountByOutlet.get(w.id) || 0,
+    published: w.published && !hiddenOutletIds.has(w.id),
+    source: 'CONNECTED_WEBSITE',
+  }));
+
+  const localOutlets = Array.from(db.outlets.values())
+    .filter((o) => !connectStore.websites.has(o.id))
+    .map((o) => ({
+      id: o.id,
+      merchantName: o.name,
+      websiteUrl: o.city ? `${o.address || ''}${o.address ? ', ' : ''}${o.city}` : 'Rasviyo Marketplace Outlet',
+      activationMode: 'MARKETPLACE_OUTLET',
+      orderingSupported: true,
+      syncedItemsCount: menuCountByOutlet.get(o.id) || 0,
+      published: !hiddenOutletIds.has(o.id),
+      source: 'MARKETPLACE_OUTLET',
+    }));
+
+  return ok(req, res, { restaurants: [...connected, ...localOutlets] });
+});
+
+opsRouter.post('/ops/restaurants/:id/visibility', requireAuth(['OPS_ADMIN', 'SUPER_ADMIN']), (req, res) => {
+  const id = String(req.params.id);
+  const parsed = z.object({ visible: z.boolean() }).safeParse(req.body);
+  if (!parsed.success) return fail(req, res, 400, 'INVALID_PAYLOAD', 'Provide { visible: boolean }.');
+  const { visible } = parsed.data;
+
+  if (connectStore.websites.has(id)) {
+    try {
+      setWebsitePublished(id, visible, req.user!.id);
+    } catch (err: any) {
+      return fail(req, res, err?.status || 422, err?.code || 'PUBLISH_ERROR', err?.message || 'Unable to update website status.');
+    }
+    if (visible) hiddenOutletIds.delete(id);
+    else hiddenOutletIds.add(id);
+    recordAudit(req, visible ? 'OPS_RECONNECT_RESTAURANT' : 'OPS_DISCONNECT_RESTAURANT', id, `Connected website visible=${visible}`);
+    return ok(req, res, { id, published: visible });
+  }
+
+  const outlet = db.outlets.get(id);
+  if (!outlet) return fail(req, res, 404, 'RESTAURANT_NOT_FOUND', 'Restaurant not found.');
+  if (visible) {
+    hiddenOutletIds.delete(id);
+    outlet.isOpen = true;
+  } else {
+    hiddenOutletIds.add(id);
+    outlet.isOpen = false;
+  }
+  recordAudit(req, visible ? 'OPS_RECONNECT_RESTAURANT' : 'OPS_DISCONNECT_RESTAURANT', id, `Marketplace outlet visible=${visible}`);
+  return ok(req, res, { id, published: visible });
+});
+
+opsRouter.get('/ops/users', requireAuth(['OPS_ADMIN', 'SUPER_ADMIN']), (req, res) => {
+  const users = Array.from(db.users.values()).map((u) => {
+    const { passwordHash: _pw, mfaSecret: _mfa, ...safe } = u;
+    return safe;
+  });
+  const restaurants = [
+    ...Array.from(connectStore.websites.values()).map((w) => ({
+      id: w.id,
+      name: w.merchantName,
+      url: w.websiteUrl,
+      published: w.published,
+      type: 'CONNECTED_WEBSITE',
+    })),
+    ...Array.from(db.outlets.values())
+      .filter((o) => !connectStore.websites.has(o.id))
+      .map((o) => ({
+        id: o.id,
+        name: o.name,
+        url: null,
+        published: o.isOpen,
+        type: 'LOCAL_OUTLET',
+      })),
+  ];
+  return ok(req, res, { users, restaurants });
+});
+
+opsRouter.put('/ops/users/:userId/restaurants', requireAuth(['OPS_ADMIN', 'SUPER_ADMIN']), (req, res) => {
+  const target = db.users.get(String(req.params.userId));
+  if (!target) return fail(req, res, 404, 'USER_NOT_FOUND', 'User not found.');
+  const parsed = z
+    .object({
+      outletIds: z.array(z.string()),
+      grantPartnerRole: z.boolean().optional(),
+    })
+    .safeParse(req.body);
+  if (!parsed.success) return fail(req, res, 400, 'INVALID_PAYLOAD', 'Provide outletIds array.');
+
+  target.outletIds = Array.from(new Set(parsed.data.outletIds));
+  if (parsed.data.grantPartnerRole && !target.roles.includes('PARTNER_OWNER')) {
+    target.roles = [...target.roles, 'PARTNER_OWNER'];
+  }
+  recordAudit(req, 'OPS_ASSIGN_USER_RESTAURANTS', target.id, `Assigned ${target.outletIds.join(', ') || 'none'}`);
+  const { passwordHash: _pw, mfaSecret: _mfa, ...safe } = target;
+  return ok(req, res, safe);
 });
 
 opsRouter.get('/ops/deliveries/unassigned', requireAuth(['OPS_ADMIN', 'DISPATCH']), (req, res) => {

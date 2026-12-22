@@ -5,6 +5,14 @@ import { transitionOrder } from '../domain/stateMachines.js';
 import { fail, ok, recordAudit, requireAuth } from '../middleware/core.js';
 import { db } from '../store/db.js';
 import { orderSyncStore } from '../domain/orderSyncEngine.js';
+import {
+  assignRiderAtomically,
+  deliveryStore,
+  ensureDeliveryForOrder,
+  ingestRiderLocationUpdates,
+  verifyDeliveryCompletion,
+  verifyDeliveryPickup,
+} from '../domain/deliveryEngine.js';
 
 export const riderRouter = Router();
 
@@ -111,6 +119,20 @@ riderRouter.post('/rider/offers/:id/accept', requireAuth([...RIDER_ROLES]), (req
     : { lat: 26.214, lng: 78.181, updatedAt: new Date().toISOString(), stale: false };
   order.version += 1;
 
+  ensureDeliveryForOrder(order.id)
+    .then((del) => {
+      if (del) {
+        return assignRiderAtomically({
+          deliveryId: del.id,
+          riderId: rider.id,
+          actorId: req.user!.id,
+          actorRole: 'RIDER',
+          autoAccept: true,
+        });
+      }
+    })
+    .catch(() => undefined);
+
   return ok(req, res, { offer, order });
 });
 
@@ -158,6 +180,16 @@ riderRouter.post('/rider/jobs/:orderId/verify-pickup', requireAuth([...RIDER_ROL
   const tr = transitionOrder(order, 'PICKED_UP', req.user!.id, 'RIDER', 'order.picked_up');
   if (!tr.ok) return fail(req, res, 409, 'ORDER_STATE_CONFLICT', tr.error);
   order.deliveryState = 'PICKED_UP';
+  const delId = deliveryStore.deliveryByOrderId.get(order.id);
+  if (delId) {
+    verifyDeliveryPickup({
+      deliveryId: delId,
+      actorId: req.user!.id,
+      actorRole: 'RIDER',
+      method: 'PICKUP_CODE',
+      pickupCode: code,
+    }).catch(() => undefined);
+  }
   return ok(req, res, order);
 });
 
@@ -210,6 +242,17 @@ riderRouter.post('/rider/jobs/:orderId/complete', requireAuth([...RIDER_ROLES]),
   rider.completedDeliveries += 1;
   rider.activeOrderId = null;
 
+  const delId = deliveryStore.deliveryByOrderId.get(order.id);
+  if (delId) {
+    verifyDeliveryCompletion({
+      deliveryId: delId,
+      actorId: req.user!.id,
+      actorRole: 'RIDER',
+      method: 'CUSTOMER_OTP',
+      otp: parsed.data.otp,
+    });
+  }
+
   return ok(req, res, { order, rider });
 });
 
@@ -245,5 +288,18 @@ riderRouter.post('/rider/location/batch', requireAuth([...RIDER_ROLES]), (req, r
       occurredAt: now,
     });
   }
+  ingestRiderLocationUpdates({
+    riderId: rider.id,
+    points: [
+      {
+        lat: parsed.data.lat,
+        lng: parsed.data.lng,
+        accuracyMeters: Number(req.body?.accuracyMeters ?? 12),
+        speedMps: req.body?.speedMps !== undefined ? Number(req.body.speedMps) : undefined,
+        bearingDeg: req.body?.bearingDeg !== undefined ? Number(req.body.bearingDeg) : undefined,
+        recordedAt: now,
+      },
+    ],
+  }).catch(() => undefined);
   return ok(req, res, { recordedAt: now, location: rider.lastLocation, activeOrderId: active?.id ?? null });
 });

@@ -34,8 +34,10 @@ export default function RiderAppScreen() {
   const [loading, setLoading] = useState(false);
   const [banner, setBanner] = useState<{ type: 'error' | 'success'; text: string } | null>(null);
   const [trackingEnabled, setTrackingEnabled] = useState(true);
-  const [gpsStatus, setGpsStatus] = useState<{ lat: number; lng: number; updatedAt: string; source: string } | null>(null);
+  const [gpsStatus, setGpsStatus] = useState<{ lat: number; lng: number; updatedAt: string; source: string; nextIntervalSec?: number } | null>(null);
+  const [navigationRoute, setNavigationRoute] = useState<any>(null);
   const lastCoordsRef = useRef<{ lat: number; lng: number }>({ lat: 26.214, lng: 78.181 });
+  const offlineGpsBufferRef = useRef<Array<{ lat: number; lng: number; accuracyMeters: number; recordedAt: string }>>([]);
 
   const load = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
@@ -57,6 +59,11 @@ export default function RiderAppScreen() {
       if (!liveJob) {
         setPickupCode('');
         setDeliveryOtp('');
+        setNavigationRoute(null);
+      } else {
+        apiRequest<any>(`/rider/deliveries/${liveJob.id}/navigation`, { asDemoUser: 'u_rider_1' })
+          .then((nav) => setNavigationRoute(nav))
+          .catch(() => undefined);
       }
     } catch (e: any) {
       if (!silent) Alert.alert(t(locale, 'riderError'), e.message);
@@ -65,17 +72,35 @@ export default function RiderAppScreen() {
     }
   }, [locale]);
 
-  const sendLocationPing = useCallback(async (lat: number, lng: number, source: string) => {
+  const sendLocationPing = useCallback(async (lat: number, lng: number, source: string, accuracyMeters = 12) => {
+    const point = {
+      lat: Number(lat.toFixed(6)),
+      lng: Number(lng.toFixed(6)),
+      accuracyMeters,
+      recordedAt: new Date().toISOString(),
+    };
+    // Bounded offline buffer (max 25 points) so temporary network loss never drops route points
+    offlineGpsBufferRef.current = [...offlineGpsBufferRef.current.slice(-24), point];
     try {
-      const res = await apiRequest<{ recordedAt: string }>('/rider/location/batch', {
-        method: 'POST',
-        asDemoUser: 'u_rider_1',
-        body: { lat: Number(lat.toFixed(6)), lng: Number(lng.toFixed(6)) },
-      });
+      const res = await apiRequest<{ nextIntervalSec?: number; latestLocation?: { recordedAt: string } }>(
+        '/rider/location/live',
+        {
+          method: 'POST',
+          asDemoUser: 'u_rider_1',
+          body: { points: offlineGpsBufferRef.current },
+        }
+      );
+      offlineGpsBufferRef.current = [];
       lastCoordsRef.current = { lat, lng };
-      setGpsStatus({ lat, lng, updatedAt: res.recordedAt || new Date().toISOString(), source });
+      setGpsStatus({
+        lat,
+        lng,
+        updatedAt: res.latestLocation?.recordedAt || point.recordedAt,
+        source,
+        nextIntervalSec: res.nextIntervalSec,
+      });
     } catch {
-      // ignore if offline
+      // Keep buffered points for automatic replay on reconnect
     }
   }, []);
 
@@ -344,6 +369,32 @@ export default function RiderAppScreen() {
                 ? t(locale, 'collectCash', { amount: formatINR(activeJob.totalMinor) })
                 : t(locale, 'prepaidTag')}
             </Text>
+
+            {navigationRoute && (
+              <View style={{ marginTop: 12, padding: 12, borderRadius: 10, backgroundColor: '#FFF7ED', borderWidth: 1, borderColor: '#FDBA74' }}>
+                <Text style={{ fontWeight: '800', color: '#9A3412', fontSize: 13 }}>
+                  {navigationRoute.activePhase === 'TO_DROPOFF' ? '🧭 Navigating to Customer Drop-off' : '🧭 Navigating to Restaurant Pickup'}
+                </Text>
+                <Text style={[s.sub, { marginTop: 4 }]}>
+                  Target: {navigationRoute.destinationLabel} · {((navigationRoute.route?.distanceMeters || 0) / 1000).toFixed(2)} km · ETA {navigationRoute.etaMinMinutes}-{navigationRoute.etaMaxMinutes} min
+                </Text>
+                {navigationRoute.route?.instructions?.[0] && (
+                  <Text style={[s.sub, { marginTop: 4, fontWeight: '700', color: colors.ink }]}>
+                    Next: {navigationRoute.route.instructions[0].instruction}
+                  </Text>
+                )}
+                {(navigationRoute.pickupGeofence?.suggestedArrival && navigationRoute.activePhase === 'TO_PICKUP') && (
+                  <Text style={[s.sub, { marginTop: 4, color: '#15803D', fontWeight: '700' }]}>
+                    Geofence: You appear near the restaurant pickup pin (±{Math.round(navigationRoute.pickupGeofence.accuracyMeters)}m).
+                  </Text>
+                )}
+                {(navigationRoute.dropoffGeofence?.suggestedArrival && navigationRoute.activePhase === 'TO_DROPOFF') && (
+                  <Text style={[s.sub, { marginTop: 4, color: '#15803D', fontWeight: '700' }]}>
+                    Geofence: You appear near the customer drop-off pin. Verify OTP to complete delivery.
+                  </Text>
+                )}
+              </View>
+            )}
 
             {activeJob.deliveryState !== 'PICKED_UP' && activeJob.deliveryState !== 'AT_DROPOFF' ? (
               <View style={{ marginTop: 14 }}>

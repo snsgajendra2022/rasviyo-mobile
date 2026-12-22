@@ -6,6 +6,7 @@ import { isSmtpConfigured, sendOtpEmail } from '../domain/mailer.js';
 import { verifyTotp } from '../domain/mfa.js';
 import { effectiveRoles, fail, ok, revokedSessionTokens, signNonAdminSessionToken } from '../middleware/core.js';
 import { db } from '../store/db.js';
+import { hiddenOutletIds } from './ops.js';
 import type { User } from '../types.js';
 
 export const publicRouter = Router();
@@ -436,7 +437,7 @@ publicRouter.get('/restaurants', (req, res) => {
   const mode = String(req.query.mode ?? '');
   const sort = String(req.query.sort ?? 'rating');
 
-  let list = Array.from(db.outlets.values());
+  let list = Array.from(db.outlets.values()).filter((o) => !hiddenOutletIds.has(o.id));
   const liveConnected = list.filter((o) => o.id.startsWith('rcw_'));
   if (liveConnected.length > 0 && req.query.includeDemo !== 'true') {
     list = liveConnected;

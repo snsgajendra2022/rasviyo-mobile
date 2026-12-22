@@ -193,6 +193,8 @@ export interface Outlet {
   city: string;
   zoneId: string;
   address: string;
+  lat?: number;
+  lng?: number;
   fssaiLicense: string;
   hoursLabel: string;
   isOpen: boolean;
@@ -319,6 +321,9 @@ export interface Order {
     line1: string;
     landmark?: string;
     instructions?: string;
+    lat?: number;
+    lng?: number;
+    version?: number;
   } | null;
   deliveryNotes?: string;
   deliveryOtp: string;

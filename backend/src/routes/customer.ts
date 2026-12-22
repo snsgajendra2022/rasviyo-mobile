@@ -10,6 +10,7 @@ import {
   type OrderSource,
 } from '../domain/orderSyncEngine.js';
 import { buildQuote } from '../domain/pricing.js';
+import { emitNormalizedRealtimeEvent, ensureDeliveryForOrder } from '../domain/deliveryEngine.js';
 import { transitionOrder } from '../domain/stateMachines.js';
 import { checkIdempotency, fail, ok, recordAudit, requireAuth } from '../middleware/core.js';
 import { db } from '../store/db.js';
@@ -459,7 +460,15 @@ customerRouter.post('/orders', requireAuth(), (req, res) => {
     refundedMinor: 0,
     eta: quote.eta,
     addressSnapshot: addr
-      ? { label: addr.label, line1: addr.line1, landmark: addr.landmark, instructions: parsed.data.deliveryNotes || addr.instructions }
+      ? {
+          label: addr.label,
+          line1: addr.line1,
+          landmark: addr.landmark,
+          instructions: parsed.data.deliveryNotes || addr.instructions,
+          lat: addr.lat,
+          lng: addr.lng,
+          version: addr.version,
+        }
       : null,
     deliveryNotes: parsed.data.deliveryNotes,
     deliveryOtp: String(Math.floor(100000 + Math.random() * 900000)),
@@ -489,6 +498,22 @@ customerRouter.post('/orders', requireAuth(), (req, res) => {
 
   quote.consumedByOrderId = order.id;
   db.orders.set(order.id, order);
+
+  if (order.fulfillmentMode === 'DELIVERY') {
+    ensureDeliveryForOrder(order.id)
+      .then((del) => {
+        if (del) {
+          emitNormalizedRealtimeEvent({
+            type: 'order.created',
+            tenantId: del.tenantId,
+            orderId: order.id,
+            deliveryId: del.id,
+            payload: { publicRef: order.publicRef, outletId: order.outletId, totalMinor: order.totalMinor },
+          });
+        }
+      })
+      .catch(() => undefined);
+  }
 
   const connectedWebsite = order.outletId.startsWith('rcw_') ? connectStore.websites.get(order.outletId) : undefined;
   if (connectedWebsite) {

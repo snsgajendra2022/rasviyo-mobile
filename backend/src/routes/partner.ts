@@ -5,6 +5,7 @@ import { validateConnectorEndpoint } from '../domain/integrations.js';
 import { postRefundJournal } from '../domain/ledger.js';
 import { getBookedSeatsForSlot } from '../domain/reservations.js';
 import { transitionOrder, transitionReservation } from '../domain/stateMachines.js';
+import { emitNormalizedRealtimeEvent, deliveryStore } from '../domain/deliveryEngine.js';
 import { emitKhanaKhajanaOrderStatusWebhook } from './khanaKhajanaConnect.js';
 import {
   getKhanaKhajanaMarketplaceSettings,
@@ -225,6 +226,13 @@ partnerRouter.post('/partner/orders/:id/ready', requireAuth([...PARTNER_ROLES]),
     emitKhanaKhajanaOrderStatusWebhook(order.id, 'READY_FOR_PICKUP').catch(() => undefined);
   }
   syncPartnerTransitionToOrderSync(order, 'READY');
+  emitNormalizedRealtimeEvent({
+    type: 'restaurant.ready',
+    tenantId: order.outletId,
+    orderId: order.id,
+    deliveryId: deliveryStore.deliveryByOrderId.get(order.id) ?? null,
+    payload: { orderState: 'READY_FOR_PICKUP', publicRef: order.publicRef },
+  });
   return ok(req, res, order);
 });
 

@@ -108,7 +108,7 @@ async function refreshHeaderState() {
     loginBtn.classList.toggle('signed-in', Boolean(state.token));
     const roleLabel = isSuperAdmin ? 'Super Admin' : isAdmin ? 'Ops Admin' : isStaff ? 'Partner' : 'Customer';
     loginBtn.setAttribute('aria-label', state.token ? `${me.name}, ${roleLabel}. Sign out` : 'Sign in with mobile OTP');
-    if ((state.view === 'ops' || state.view === 'integrations') && !isAdmin) state.view = 'discover';
+    if ((state.view === 'ops' || state.view === 'integrations' || state.view === 'connected-restaurants' || state.view === 'users' || state.view === 'live-ops-map') && !isAdmin) state.view = 'discover';
     if (state.view === 'partner' && !isStaff && !isAdmin) state.view = 'discover';
     document.querySelectorAll('.nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.view === state.view));
   } catch {
@@ -704,6 +704,7 @@ async function renderDiscover(root) {
         <div class="search-bar">
           <input id="heroSearch" value="${state.search}" placeholder="Search restaurants, cuisines, biryani, thali..." />
           <button class="btn accent" id="heroSearchBtn">Search</button>
+          <button class="btn secondary" id="openLocPickerBtn" type="button">📍 Set Delivery Pin</button>
         </div>
       </div>
       <div class="hero-stats">
@@ -757,6 +758,14 @@ async function renderDiscover(root) {
     state.search = document.getElementById('heroSearch').value.trim();
     render();
   };
+  const locBtn = document.getElementById('openLocPickerBtn');
+  if (locBtn) {
+    locBtn.onclick = () => {
+      if (window.RasviyoLiveMaps) {
+        window.RasviyoLiveMaps.openLocationPickerModal(api, showToast, openModal, closeModal, () => render());
+      }
+    };
+  }
   document.getElementById('heroSearch').onkeydown = (e) => {
     if (e.key === 'Enter') {
       state.search = e.target.value.trim();
@@ -886,6 +895,7 @@ async function renderOrders(root) {
           <div class="row"><strong>${o.outletName}</strong><span class="badge warning">${o.orderState}</span></div>
           <p class="muted">${o.publicRef} · ${formatINR(o.totalMinor)} · ${o.paymentMethod} (${o.paymentState})</p>
           <p class="muted">Delivery OTP: <strong>${o.deliveryOtp}</strong> · Pickup Code: ${o.pickupCode}</p>
+          ${o.fulfillmentMode === 'DELIVERY' ? `<button class="btn secondary live-track-btn" data-order-id="${escapeHtml(o.id)}" style="margin-top:8px;padding:6px 12px;font-size:13px">🗺️ Live Map Track</button>` : ''}
         </div>`
               )
               .join('')
@@ -909,6 +919,14 @@ async function renderOrders(root) {
       }
     </div>
   `;
+
+  root.querySelectorAll('.live-track-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (window.RasviyoLiveMaps) {
+        window.RasviyoLiveMaps.openOrderTrackingModal(btn.dataset.orderId, api, showToast, openModal, closeModal);
+      }
+    });
+  });
 }
 
 let posActiveSection = 'orders';
@@ -1439,8 +1457,261 @@ function renderPrivacy(root) {
   };
 }
 
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+async function renderConnectedRestaurants(root) {
+  let websites = [];
+  try {
+    const res = await api('/ops/restaurants');
+    websites = Array.isArray(res) ? res : res?.restaurants || [];
+  } catch (err) {
+    root.innerHTML = `<div class="empty">Unable to load connected restaurants: ${escapeHtml(err.message)}</div>`;
+    return;
+  }
+
+  const liveCount = websites.filter((w) => w.published).length;
+  const disconnectedCount = websites.length - liveCount;
+  const totalItems = websites.reduce((sum, w) => sum + (Number(w.syncedItemsCount) || 0), 0);
+
+  root.innerHTML = `
+    <div class="section-head">
+      <div>
+        <h2>Connected Restaurants</h2>
+        <p class="muted" style="margin:4px 0 0">Manage connected external restaurants. Disconnecting a restaurant immediately hides it from Discover.</p>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button class="btn secondary" id="refreshConnectedBtn">Refresh</button>
+        <button class="btn" id="gotoConnectNewBtn">+ Connect New Website</button>
+      </div>
+    </div>
+
+    <div class="grid-3" style="margin-bottom:20px">
+      <div class="card" style="padding:16px">
+        <div class="muted" style="font-size:12px">LIVE ON DISCOVER</div>
+        <div style="font-size:28px;font-weight:800;color:#15803d;margin-top:4px">${liveCount}</div>
+      </div>
+      <div class="card" style="padding:16px">
+        <div class="muted" style="font-size:12px">DISCONNECTED (HIDDEN)</div>
+        <div style="font-size:28px;font-weight:800;color:#b91c1c;margin-top:4px">${disconnectedCount}</div>
+      </div>
+      <div class="card" style="padding:16px">
+        <div class="muted" style="font-size:12px">TOTAL SYNCED DISHES</div>
+        <div style="font-size:28px;font-weight:800;margin-top:4px">${totalItems}</div>
+      </div>
+    </div>
+
+    ${
+      websites.length === 0
+        ? `<div class="empty">No connected restaurants yet. Click <strong>+ Connect New Website</strong> to onboard a restaurant.</div>`
+        : `<div style="display:grid;gap:14px">
+            ${websites
+              .map((w) => {
+                const isLive = Boolean(w.published);
+                const statusBadge = isLive
+                  ? `<span class="badge" style="background:#dcfce7;color:#166534;border:1px solid #86efac">CONNECTED · LIVE ON DISCOVER</span>`
+                  : `<span class="badge" style="background:#fee2e2;color:#991b1b;border:1px solid #fca5a5">DISCONNECTED · HIDDEN</span>`;
+                return `
+                  <div class="card" style="padding:16px;display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap">
+                    <div style="min-width:240px;flex:1">
+                      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+                        <strong style="font-size:16px">${escapeHtml(w.merchantName || w.id)}</strong>
+                        ${statusBadge}
+                      </div>
+                      <div class="muted" style="font-size:13px;margin-top:4px">${escapeHtml(w.websiteUrl || '—')}</div>
+                      <div style="display:flex;gap:12px;flex-wrap:wrap;margin-top:8px;font-size:12px" class="muted">
+                        <span>Mode: <strong>${escapeHtml(w.activationMode || 'NATIVE_CONNECT')}</strong></span>
+                        <span>Synced Items: <strong>${Number(w.syncedItemsCount) || 0}</strong></span>
+                        <span>Ordering: <strong>${w.orderingSupported ? 'Enabled' : 'Catalog Only'}</strong></span>
+                        <span>ID: <code>${escapeHtml(w.id)}</code></span>
+                      </div>
+                    </div>
+                    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+                      ${
+                        isLive
+                          ? `<button class="btn secondary toggle-publish-btn" data-id="${escapeHtml(w.id)}" data-publish="false" style="border-color:#fca5a5;color:#b91c1c">Disconnect (Hide from Discover)</button>`
+                          : `<button class="btn toggle-publish-btn" data-id="${escapeHtml(w.id)}" data-publish="true">Reconnect (Show on Discover)</button>`
+                      }
+                    </div>
+                  </div>
+                `;
+              })
+              .join('')}
+          </div>`
+    }
+  `;
+
+  document.getElementById('refreshConnectedBtn')?.addEventListener('click', () => renderConnectedRestaurants(root));
+  document.getElementById('gotoConnectNewBtn')?.addEventListener('click', () => switchView('integrations'));
+  root.querySelectorAll('.toggle-publish-btn').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const id = btn.dataset.id;
+      const publish = btn.dataset.publish === 'true';
+      btn.disabled = true;
+      try {
+        await api(`/ops/restaurants/${encodeURIComponent(id)}/visibility`, {
+          method: 'POST',
+          body: { visible: publish },
+        });
+        showToast(publish ? 'Restaurant reconnected and live on Discover' : 'Restaurant disconnected and hidden from Discover');
+        await renderConnectedRestaurants(root);
+      } catch (err) {
+        showToast(err.message || 'Failed to update connection status');
+        btn.disabled = false;
+      }
+    });
+  });
+}
+
+async function renderAllUsers(root) {
+  let payload;
+  try {
+    payload = await api('/ops/users');
+  } catch (err) {
+    root.innerHTML = `<div class="empty">Unable to load users: ${escapeHtml(err.message)}</div>`;
+    return;
+  }
+
+  const allUsers = payload?.users || [];
+  const restaurants = payload?.restaurants || [];
+  const searchQuery = (state.userSearch || '').toLowerCase();
+  const roleFilter = state.userRoleFilter || 'ALL';
+
+  const filteredUsers = allUsers.filter((u) => {
+    const matchesRole = roleFilter === 'ALL' || (u.roles || []).includes(roleFilter);
+    const hay = `${u.name || ''} ${u.email || ''} ${u.phone || ''}`.toLowerCase();
+    const matchesSearch = !searchQuery || hay.includes(searchQuery);
+    return matchesRole && matchesSearch;
+  });
+
+  const restNameById = new Map(restaurants.map((r) => [r.id, r.name]));
+
+  root.innerHTML = `
+    <div class="section-head">
+      <div>
+        <h2>All Users &amp; Restaurant Assignments</h2>
+        <p class="muted" style="margin:4px 0 0">View every registered user and assign or unassign restaurants for partner management.</p>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+        <input id="userSearchInput" type="search" placeholder="Search name, email, phone..." value="${escapeHtml(state.userSearch || '')}" style="padding:8px 12px;border:1px solid #d1d5db;border-radius:8px;min-width:220px" />
+        <select id="userRoleFilter" style="padding:8px 12px;border:1px solid #d1d5db;border-radius:8px">
+          <option value="ALL" ${roleFilter === 'ALL' ? 'selected' : ''}>All Roles (${allUsers.length})</option>
+          <option value="CUSTOMER" ${roleFilter === 'CUSTOMER' ? 'selected' : ''}>Customer</option>
+          <option value="PARTNER_OWNER" ${roleFilter === 'PARTNER_OWNER' ? 'selected' : ''}>Restaurant Partner</option>
+          <option value="RIDER" ${roleFilter === 'RIDER' ? 'selected' : ''}>Rider</option>
+          <option value="OPS_ADMIN" ${roleFilter === 'OPS_ADMIN' ? 'selected' : ''}>Ops Admin</option>
+          <option value="SUPER_ADMIN" ${roleFilter === 'SUPER_ADMIN' ? 'selected' : ''}>Super Admin</option>
+        </select>
+        <button class="btn secondary" id="refreshUsersBtn">Refresh</button>
+      </div>
+    </div>
+
+    ${
+      filteredUsers.length === 0
+        ? `<div class="empty">No users match the current filter.</div>`
+        : `<div style="display:grid;gap:14px">
+            ${filteredUsers
+              .map((u) => {
+                const assignedIds = new Set(u.outletIds || []);
+                const assignedLabels = (u.outletIds || []).map((id) => restNameById.get(id) || id);
+                return `
+                  <div class="card" style="padding:16px">
+                    <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap">
+                      <div>
+                        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                          <strong style="font-size:15px">${escapeHtml(u.name || u.id)}</strong>
+                          ${(u.roles || []).map((r) => `<span class="badge">${escapeHtml(r)}</span>`).join('')}
+                        </div>
+                        <div class="muted" style="font-size:13px;margin-top:4px">${escapeHtml(u.email || '—')} · ${escapeHtml(u.phone || '—')}</div>
+                        <div style="font-size:12px;margin-top:6px">
+                          Assigned Restaurants:
+                          ${
+                            assignedLabels.length > 0
+                              ? assignedLabels.map((n) => `<span class="badge" style="background:#eef2ff;color:#3730a3;margin-right:4px">${escapeHtml(n)}</span>`).join('')
+                              : '<span class="muted">None</span>'
+                          }
+                        </div>
+                      </div>
+                    </div>
+
+                    <div style="margin-top:12px;padding-top:12px;border-top:1px solid #f1f5f9">
+                      <div style="font-size:12px;font-weight:600;margin-bottom:8px">Assign Restaurants to ${escapeHtml(u.name || u.email)}:</div>
+                      <div style="display:flex;flex-wrap:wrap;gap:10px;margin-bottom:10px">
+                        ${
+                          restaurants.length === 0
+                            ? '<span class="muted" style="font-size:12px">No restaurants available to assign.</span>'
+                            : restaurants
+                                .map(
+                                  (r) => `
+                                  <label style="display:inline-flex;align-items:center;gap:6px;font-size:13px;padding:4px 10px;border:1px solid #e2e8f0;border-radius:8px;cursor:pointer;background:${assignedIds.has(r.id) ? '#f0fdf4' : '#fff'}">
+                                    <input type="checkbox" class="assign-rest-cb" data-user="${escapeHtml(u.id)}" value="${escapeHtml(r.id)}" ${assignedIds.has(r.id) ? 'checked' : ''} />
+                                    <span>${escapeHtml(r.name)}</span>
+                                    ${r.published ? '' : '<span class="muted" style="font-size:11px">(Hidden)</span>'}
+                                  </label>
+                                `
+                                )
+                                .join('')
+                        }
+                      </div>
+                      <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+                        <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;cursor:pointer">
+                          <input type="checkbox" class="grant-partner-cb" data-user="${escapeHtml(u.id)}" ${(u.roles || []).includes('PARTNER_OWNER') ? 'checked' : ''} />
+                          <span>Grant Restaurant Partner role (PARTNER_OWNER)</span>
+                        </label>
+                        <button class="btn save-user-rest-btn" data-user="${escapeHtml(u.id)}" style="padding:6px 14px;font-size:13px">Save Assignment</button>
+                      </div>
+                    </div>
+                  </div>
+                `;
+              })
+              .join('')}
+          </div>`
+    }
+  `;
+
+  document.getElementById('userSearchInput')?.addEventListener('input', (e) => {
+    state.userSearch = e.target.value;
+    renderAllUsers(root);
+  });
+  document.getElementById('userRoleFilter')?.addEventListener('change', (e) => {
+    state.userRoleFilter = e.target.value;
+    renderAllUsers(root);
+  });
+  document.getElementById('refreshUsersBtn')?.addEventListener('click', () => renderAllUsers(root));
+
+  root.querySelectorAll('.save-user-rest-btn').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const userId = btn.dataset.user;
+      const checked = Array.from(root.querySelectorAll(`.assign-rest-cb[data-user="${CSS.escape(userId)}"]:checked`)).map((el) => el.value);
+      const grantPartner = Boolean(root.querySelector(`.grant-partner-cb[data-user="${CSS.escape(userId)}"]`)?.checked);
+      btn.disabled = true;
+      try {
+        await api(`/ops/users/${encodeURIComponent(userId)}/restaurants`, {
+          method: 'PUT',
+          body: { outletIds: checked, grantPartnerRole: grantPartner },
+        });
+        showToast('User restaurant assignment saved');
+        await renderAllUsers(root);
+      } catch (err) {
+        showToast(err.message || 'Failed to save assignment');
+        btn.disabled = false;
+      }
+    });
+  });
+}
+
 function switchView(view) {
-  if ((view === 'ops' || view === 'integrations') && !state.user?.roles?.includes('OPS_ADMIN')) {
+  if (
+    (view === 'ops' || view === 'integrations' || view === 'connected-restaurants' || view === 'users' || view === 'live-ops-map') &&
+    !state.user?.roles?.includes('OPS_ADMIN') &&
+    !state.user?.roles?.includes('SUPER_ADMIN')
+  ) {
     showToast('Ops or Super Admin sign-in is required');
     openLoginModal();
     return;
@@ -1487,6 +1758,9 @@ async function render() {
     else if (state.view === 'dining') await renderDining(root);
     else if (state.view === 'orders') await renderOrders(root);
     else if (state.view === 'partner') await renderPartner(root);
+    else if (state.view === 'live-ops-map' && window.RasviyoLiveMaps) await window.RasviyoLiveMaps.renderLiveOpsMap(root, api, showToast);
+    else if (state.view === 'connected-restaurants') await renderConnectedRestaurants(root);
+    else if (state.view === 'users') await renderAllUsers(root);
     else if (state.view === 'integrations' && window.KKIntegrations) await window.KKIntegrations.render(root);
     else if (state.view === 'ops') await renderOps(root);
     else renderPrivacy(root);
