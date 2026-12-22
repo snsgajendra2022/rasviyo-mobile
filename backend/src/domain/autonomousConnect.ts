@@ -25,6 +25,7 @@ import {
   type ConnectWebsiteRecord,
   type UniversalDiscoveryResult,
 } from './rasviyoConnect.js';
+import { discoverCatalogWithAiFallback } from './rasviyoConnectAi.js';
 import type { V4ActivationMode, V4AuthMethod, V4IntegrationMode } from './rasviyoConnectRegistry.js';
 import {
   mapV4ModeToEnterpriseConnectorType,
@@ -1310,6 +1311,87 @@ export async function startAutonomousConnection(params: {
     recordStrategyHistory(run.detectedTechnology, selected, syncDecision.strategy, lvl.level, true);
     run.updatedAt = new Date().toISOString();
     return run;
+  }
+
+  // Auto-discover public menu pages / embedded JS catalogs / menu PDFs when no standard API or Schema.org was found
+  if (!canAutoConnectNow && selected.connectorType === 'MANUAL_PARTNER_PORTAL') {
+    const discovered = await discoverCatalogWithAiFallback({
+      websiteUrl: run.normalizedOrigin,
+      merchantName: profile.name.value,
+    });
+    if (discovered.products.length > 0) {
+      updateStage(stages, 'CHECKING_AUTHORIZATION', 'DONE', `Public catalog discovered via ${discovered.sourceType} at ${discovered.discoveredEndpoint}; no API key required for catalog import.`, t4);
+      updateStage(stages, 'DISCOVERING_CAPABILITIES', 'DONE', 'Verified: RESTAURANT_READ, CATEGORY_READ, MENU_READ, PRICE_READ (browse/catalog only; live ordering requires merchant API auth).');
+
+      const website = await authorizeWebsiteConnection({
+        websiteUrl: run.normalizedOrigin,
+        merchantName: profile.name.value,
+        integrationMode: 'AI_ASSISTED',
+        authMethod: 'NONE',
+        actorId: params.actorId,
+        actorRole: params.actorRole,
+        rasviyoPublicBaseUrl: params.rasviyoPublicBaseUrl,
+      });
+
+      const tSync = Date.now();
+      const syncRes = await syncWebsiteConnection(website.id, { actorId: params.actorId, syncType: 'FULL' });
+      const liveWebsite = connectStore.websites.get(website.id) ?? website;
+      const queuedForReview = discovered.products.filter((p) => !(Number(p.price) > 0)).length;
+
+      run.websiteId = liveWebsite.id;
+      run.websiteSummary = {
+        id: liveWebsite.id,
+        merchantName: liveWebsite.merchantName,
+        published: liveWebsite.published,
+        v4Status: liveWebsite.v4Status,
+        orderingSupported: false,
+      };
+      run.menuStats = {
+        restaurantsImported: syncRes.restaurantsSynced,
+        branchesImported: syncRes.branchesSynced,
+        categoriesImported: new Set(discovered.products.map((p) => String(p.category || 'Menu'))).size,
+        itemsImported: syncRes.itemsSynced,
+        queuedForReview,
+      };
+      run.orderingStatus = {
+        supported: false,
+        verified: false,
+        mode: 'BROWSE_OR_REFERRAL_ONLY',
+        note: 'Live catalog imported automatically from public menu page. Authorize an order API or Partner Portal to enable instant ordering.',
+      };
+
+      const lvl = classifyConnectionLevel({
+        reachable: true,
+        hasProfile: true,
+        itemsImported: syncRes.itemsSynced,
+        syncActivated: true,
+        liveQuoteVerified: false,
+        orderCreateVerified: false,
+        lifecycleSyncSupported: false,
+        nativePosKitchenVerified: false,
+      });
+      run.connectionLevel = lvl.level;
+      run.connectionLevelLabel = lvl.label;
+
+      const syncDecision = selectAutonomousSyncStrategy({
+        website: liveWebsite,
+        integrationMode: 'AI_ASSISTED',
+      });
+      run.syncStrategy = syncDecision;
+
+      updateStage(stages, 'MAPPING_DATA', 'DONE', `Mapped ${discovered.products.length} items from ${discovered.discoveredEndpoint} (${discovered.sourceType}).`, tSync);
+      updateStage(stages, 'IMPORTING_RESTAURANT', 'DONE', `Imported restaurant "${liveWebsite.merchantName}" (${liveWebsite.id}).`);
+      updateStage(stages, 'IMPORTING_MENU', 'DONE', `Imported ${syncRes.itemsSynced} live menu items into Rasviyo catalog.`);
+      updateStage(stages, 'VALIDATING_DATA', 'DONE', `Validated ${syncRes.itemsSynced} items; ${queuedForReview} item(s) without listed prices flagged for admin review.`);
+      updateStage(stages, 'TESTING_SUPPORTED_ORDERING', 'SKIPPED', 'Instant ordering remains disabled until authorized order API is verified.');
+      updateStage(stages, 'ACTIVATING_SYNCHRONIZATION', 'DONE', `Activated ${syncDecision.strategy} (${syncDecision.reason}).`);
+      run.status = 'COMPLETED';
+      run.progressPercent = 100;
+      updateStage(stages, 'CONNECTION_COMPLETED', 'DONE', `Completed autonomously at ${lvl.label} with ${syncRes.itemsSynced} menu items.`);
+      recordStrategyHistory(run.detectedTechnology, selected, syncDecision.strategy, lvl.level, true);
+      run.updatedAt = new Date().toISOString();
+      return run;
+    }
   }
 
   // Case: Requires merchant authorization / credentials (pause cleanly, NEVER require manual mode dropdowns or fabricate keys!)

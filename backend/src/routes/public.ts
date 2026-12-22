@@ -432,6 +432,10 @@ publicRouter.get('/restaurants', (req, res) => {
   const sort = String(req.query.sort ?? 'rating');
 
   let list = Array.from(db.outlets.values());
+  const liveConnected = list.filter((o) => o.id.startsWith('rcw_'));
+  if (liveConnected.length > 0 && req.query.includeDemo !== 'true') {
+    list = liveConnected;
+  }
   if (cuisine && cuisine !== 'All') {
     list = list.filter((o) => o.cuisines.some((c) => c.toLowerCase() === cuisine.toLowerCase()));
   }
