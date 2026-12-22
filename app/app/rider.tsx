@@ -54,8 +54,10 @@ export default function RiderAppScreen() {
         lastCoordsRef.current = { lat: me.lastLocation.lat, lng: me.lastLocation.lng };
         setGpsStatus((prev) => prev ?? { ...me.lastLocation, source: 'Last Known' });
       }
-      if (liveJob?.pickupCode) setPickupCode((prev) => prev || liveJob.pickupCode);
-      if (liveJob?.deliveryOtp) setDeliveryOtp((prev) => prev || liveJob.deliveryOtp);
+      if (!liveJob) {
+        setPickupCode('');
+        setDeliveryOtp('');
+      }
     } catch (e: any) {
       if (!silent) Alert.alert(t(locale, 'riderError'), e.message);
     } finally {
@@ -164,6 +166,10 @@ export default function RiderAppScreen() {
   const verifyPickup = async () => {
     if (!activeJob) return;
     setBanner(null);
+    if (!pickupCode.trim()) {
+      setBanner({ type: 'error', text: 'Please enter the pickup code given by the restaurant.' });
+      return;
+    }
     try {
       await apiRequest(`/rider/jobs/${activeJob.id}/verify-pickup`, {
         method: 'POST',
@@ -182,6 +188,10 @@ export default function RiderAppScreen() {
   const completeDrop = async () => {
     if (!activeJob) return;
     setBanner(null);
+    if (deliveryOtp.trim().length !== 6) {
+      setBanner({ type: 'error', text: 'Please enter the 6-digit delivery OTP from the customer.' });
+      return;
+    }
     try {
       await apiRequest(`/rider/jobs/${activeJob.id}/complete`, {
         method: 'POST',
@@ -338,7 +348,15 @@ export default function RiderAppScreen() {
             {activeJob.deliveryState !== 'PICKED_UP' && activeJob.deliveryState !== 'AT_DROPOFF' ? (
               <View style={{ marginTop: 14 }}>
                 <Text style={s.label}>{t(locale, 'restaurantPickupCode')}</Text>
-                <TextInput value={pickupCode} onChangeText={setPickupCode} style={s.input} />
+                <TextInput
+                  value={pickupCode}
+                  onChangeText={setPickupCode}
+                  placeholder="Enter 4-digit code from restaurant"
+                  placeholderTextColor={colors.inkMuted}
+                  keyboardType="number-pad"
+                  maxLength={6}
+                  style={s.input}
+                />
                 <View style={{ marginTop: 10 }}>
                   <PrimaryButton label={t(locale, 'verifyPickupStartTransit')} onPress={verifyPickup} />
                 </View>
@@ -346,7 +364,15 @@ export default function RiderAppScreen() {
             ) : (
               <View style={{ marginTop: 14 }}>
                 <Text style={s.label}>{t(locale, 'customerDeliveryOtp')}</Text>
-                <TextInput value={deliveryOtp} onChangeText={setDeliveryOtp} style={s.input} maxLength={6} />
+                <TextInput
+                  value={deliveryOtp}
+                  onChangeText={setDeliveryOtp}
+                  placeholder="Enter 6-digit OTP from customer"
+                  placeholderTextColor={colors.inkMuted}
+                  keyboardType="number-pad"
+                  maxLength={6}
+                  style={s.input}
+                />
                 <View style={{ marginTop: 10 }}>
                   <PrimaryButton label={t(locale, 'verifyOtpCompleteDelivery')} onPress={completeDrop} />
                 </View>

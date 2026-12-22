@@ -124,7 +124,10 @@ riderRouter.post('/rider/offers/:id/decline', requireAuth([...RIDER_ROLES]), (re
 riderRouter.get('/rider/jobs/active', requireAuth([...RIDER_ROLES]), (req, res) => {
   const rider = getRider(req.user!.id);
   const order = cleanStaleActiveOrder(rider);
-  return ok(req, res, order);
+  if (!order) return ok(req, res, null);
+  // Never leak secret pickupCode or customer deliveryOtp to the rider — rider must verify them manually.
+  const { pickupCode: _p, deliveryOtp: _d, ...riderSafeOrder } = order;
+  return ok(req, res, riderSafeOrder);
 });
 
 riderRouter.post('/rider/jobs/:orderId/arrive-pickup', requireAuth([...RIDER_ROLES]), (req, res) => {
