@@ -592,6 +592,13 @@
     }
 
     // Bind publish / sync quick buttons on completed run
+    const copyPartnerBtn = pane.querySelector('#rcCopyPartnerLoginBtn');
+    if (copyPartnerBtn) {
+      copyPartnerBtn.onclick = () => {
+        navigator.clipboard?.writeText(copyPartnerBtn.dataset.login || '');
+        kkToast('Restaurant Partner login copied');
+      };
+    }
     const quickPub = pane.querySelector('#rcRunPublishBtn');
     if (quickPub && run?.websiteId) {
       quickPub.onclick = async () => {
@@ -676,6 +683,22 @@
             <div class="rc-sum-s">${esc(lvlLabel)}</div>
           </div>
         </div>
+
+        ${
+          run.partnerPortalAccount
+            ? `<div style="margin-top:12px;padding:12px 14px;border-radius:12px;background:#F0FDF4;border:1px solid #86EFAC;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+                 <div>
+                   <div style="font-size:12px;font-weight:800;color:#166534;letter-spacing:.03em">🔑 AUTO-CREATED RESTAURANT PARTNER LOGIN</div>
+                   <div style="font-size:13px;color:#14532D;margin-top:4px">
+                     Email: <code>${esc(run.partnerPortalAccount.email)}</code> &nbsp;·&nbsp;
+                     Password: <code>${esc(run.partnerPortalAccount.password)}</code>
+                   </div>
+                   <div style="font-size:11.5px;color:#15803D;margin-top:2px">${esc(run.partnerPortalAccount.note)}</div>
+                 </div>
+                 <button type="button" class="btn secondary sm" id="rcCopyPartnerLoginBtn" data-login="Email: ${esc(run.partnerPortalAccount.email)} | Password: ${esc(run.partnerPortalAccount.password)}">Copy Login</button>
+               </div>`
+            : ''
+        }
 
         ${
           reviewFields.length

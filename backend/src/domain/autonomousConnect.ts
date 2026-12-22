@@ -26,6 +26,8 @@ import {
   type UniversalDiscoveryResult,
 } from './rasviyoConnect.js';
 import { discoverCatalogWithAiFallback } from './rasviyoConnectAi.js';
+import { db } from '../store/db.js';
+import { hashPassword } from '../db/mysql.js';
 import type { V4ActivationMode, V4AuthMethod, V4IntegrationMode } from './rasviyoConnectRegistry.js';
 import {
   mapV4ModeToEnterpriseConnectorType,
@@ -265,6 +267,13 @@ export interface AutonomousConnectRun {
   providerName: string;
   selectedStrategy: StrategyCandidate | null;
   decisionHistory: StrategyCandidate[];
+  partnerPortalAccount?: {
+    email: string;
+    password: string;
+    outletId: string;
+    merchantName: string;
+    note: string;
+  } | null;
   syncStrategy: SyncStrategyDecision;
   websiteId: string | null;
   websiteSummary: {
@@ -1387,6 +1396,11 @@ export async function startAutonomousConnection(params: {
       updateStage(stages, 'ACTIVATING_SYNCHRONIZATION', 'DONE', `Activated ${syncDecision.strategy} (${syncDecision.reason}).`);
       run.status = 'COMPLETED';
       run.progressPercent = 100;
+      run.partnerPortalAccount = provisionPartnerAccountForWebsite({
+        websiteId: liveWebsite.id,
+        websiteUrl: run.normalizedOrigin,
+        merchantName: liveWebsite.merchantName,
+      });
       updateStage(stages, 'CONNECTION_COMPLETED', 'DONE', `Completed autonomously at ${lvl.label} with ${syncRes.itemsSynced} menu items.`);
       recordStrategyHistory(run.detectedTechnology, selected, syncDecision.strategy, lvl.level, true);
       run.updatedAt = new Date().toISOString();
@@ -1789,6 +1803,57 @@ export function generateAutonomousPairingCredentials(params: {
  * One-click Partner Portal fallback enrollment when a restaurant has no external API/SDK.
  * Honestly classifies as LEVEL 1 (Profile / Partner Portal) without faking external order forwarding.
  */
+function provisionPartnerAccountForWebsite(params: {
+  websiteId: string;
+  websiteUrl: string;
+  merchantName: string;
+}): NonNullable<AutonomousConnectRun['partnerPortalAccount']> {
+  const host = (() => {
+    try {
+      return new URL(params.websiteUrl).hostname.replace(/^www\./, '').toLowerCase();
+    } catch {
+      return 'partner.rasviyo.in';
+    }
+  })();
+  const email = `owner@${host}`;
+  const existing = Array.from(db.users.values()).find((u) => u.email?.toLowerCase() === email);
+  const password = `Rsv!${crypto.randomBytes(4).toString('hex')}`;
+  if (existing) {
+    if (!existing.outletIds.includes(params.websiteId)) {
+      existing.outletIds.push(params.websiteId);
+    }
+    existing.passwordHash = hashPassword(password);
+    return {
+      email,
+      password,
+      outletId: params.websiteId,
+      merchantName: params.merchantName,
+      note: 'Restaurant Partner Portal login refreshed & scoped to this connected restaurant.',
+    };
+  }
+  const userId = `u_rcw_${crypto.randomBytes(4).toString('hex')}`;
+  db.users.set(userId, {
+    id: userId,
+    phoneE164: `+9198${String(Math.floor(10000000 + Math.random() * 89999999))}`,
+    email,
+    name: `${params.merchantName} Owner`,
+    passwordHash: hashPassword(password),
+    roles: ['PARTNER_OWNER'],
+    outletIds: [params.websiteId],
+    locale: 'en',
+    marketingOptIn: false,
+    status: 'ACTIVE',
+    createdAt: new Date().toISOString(),
+  });
+  return {
+    email,
+    password,
+    outletId: params.websiteId,
+    merchantName: params.merchantName,
+    note: 'Auto-created Partner Portal login scoped exclusively to this restaurant. Owner can sign in on Web or Mobile App to accept orders & track Riders.',
+  };
+}
+
 export async function enrollPartnerPortalFallback(params: {
   runId: string;
   websiteUrl?: string;

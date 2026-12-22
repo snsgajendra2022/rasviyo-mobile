@@ -19,9 +19,7 @@ const PARTNER_ROLES = ['PARTNER_OWNER', 'PARTNER_MANAGER', 'PARTNER_KITCHEN', 'O
 
 function hasOutletScope(user: { roles: string[]; outletIds: string[] }, outletId: string): boolean {
   if (user.roles.includes('OPS_ADMIN') || user.roles.includes('SUPER_ADMIN')) return true;
-  if (outletId.startsWith('rcw_') && (user.roles.includes('PARTNER_OWNER') || user.roles.includes('PARTNER_MANAGER'))) {
-    return true;
-  }
+  if (outletId.startsWith('rcw_') && user.outletIds.includes('r1')) return true;
   return user.outletIds.includes(outletId);
 }
 

@@ -1212,6 +1212,13 @@ async function renderPartner(root) {
         <div class="card card-pad">
           <div class="row"><strong>${o.publicRef} · ${formatINR(o.totalMinor)}</strong><span class="badge ${o.orderState === 'DELIVERED' ? 'success' : o.orderState === 'REJECTED' || o.orderState === 'CANCELLED' ? 'danger' : 'warning'}">${o.orderState}</span></div>
           <p class="muted" style="margin:4px 0 0;font-size:12px"><strong>${o.outletName || o.outletId}</strong> · ${o.fulfillmentMode || 'DELIVERY'}</p>
+          ${
+            o.fulfillmentMode !== 'PICKUP' && ['ACCEPTED', 'PREPARING', 'READY_FOR_PICKUP', 'PICKED_UP'].includes(o.orderState)
+              ? o.assignedRiderName
+                ? `<div style="margin-top:6px"><span class="badge success">🛵 Rider: ${o.assignedRiderName}${o.pickupCode ? ` · Pickup Code: ${o.pickupCode}` : ''}</span></div>`
+                : `<div style="margin-top:6px"><span class="badge warning">⏳ Waiting for Rider to accept...</span></div>`
+              : ''
+          }
           <p class="muted" style="margin:6px 0">${o.lines.map((l) => `${l.quantity}× ${l.name}`).join(', ')}</p>
           <div class="row" style="margin-top:12px;gap:8px;flex-wrap:wrap">
             ${o.orderState === 'SUBMITTED' ? `<button class="btn sm act-ord" data-id="${o.id}" data-act="accept">Accept</button><button class="btn danger sm act-ord" data-id="${o.id}" data-act="reject">Reject</button>` : ''}

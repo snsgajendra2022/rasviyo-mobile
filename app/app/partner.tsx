@@ -255,6 +255,11 @@ export default function PartnerPortalScreen() {
                     </View>
                   ))}</View>
                   <View style={s.orderMetaRow}><Text style={s.metaPill}>{o.fulfillmentMode === 'PICKUP' ? 'Pickup' : 'Delivery'}</Text><Text style={s.metaPill}>{o.paymentMethod} · {o.paymentState}</Text><Text style={s.total}>{formatINR(o.totalMinor)}</Text></View>
+                  {o.fulfillmentMode !== 'PICKUP' && ['ACCEPTED', 'PREPARING', 'READY_FOR_PICKUP', 'PICKED_UP'].includes(o.orderState) && (
+                    <Text style={s.pickupCode}>
+                      {o.assignedRiderName ? `🛵 Rider Assigned: ${o.assignedRiderName}` : '⏳ Waiting for Rider to accept...'}
+                    </Text>
+                  )}
                   {o.pickupCode && <Text style={s.pickupCode}>Pickup code <Text style={s.pickupCodeValue}>{o.pickupCode}</Text></Text>}
                   {o.orderState === 'SUBMITTED' ? (
                     <View style={s.btnRow}><View style={{ flex: 1 }}><PrimaryButton label={t(locale, 'accept')} onPress={() => orderAction(o.id, 'accept')} /></View><Pressable style={s.rejectButton} onPress={() => orderAction(o.id, 'reject')}><Text style={s.rejectText}>{t(locale, 'reject')}</Text></Pressable></View>
